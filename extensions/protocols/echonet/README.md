@@ -13,10 +13,11 @@ and tested against fake nodes in the test code.
 ## What it does
 
 - **Finds devices** by sending ECHONET Lite's search (a Get of the node profile's instance
-  list) to the multicast group `224.0.23.0` when it starts, again after 10 seconds and after a
-  minute, then every five minutes, and to each address in `known_hosts`. Each node found is kept, and is asked
-  directly after a restart as well: a gateway can ignore the multicast search for some minutes
-  after Irori restarts. A device that announces itself is found too.
+  list) to the multicast group `224.0.23.0` when it starts, again after 3 seconds, after 10, and
+  five more times in the next four minutes, then every five minutes, and to each address in
+  `known_hosts`. Each node found is kept, and is asked directly after a restart as well: a gateway
+  can ignore the multicast search for some minutes after Irori restarts. A device that announces
+  itself is found too.
 - **Asks each device what it has** before reading anything: its identification number, its
   objects, and each object's property maps (what it answers, what it takes a Set for, what it
   announces). Only properties in an object's Get map are ever asked.
@@ -31,8 +32,13 @@ and tested against fake nodes in the test code.
 - **Learns how much a device answers at once.** A device that times out or answers every value
   empty is asked for half as many at a time, and the largest size it answered is kept. A
   device that answers only some of a request sets the size to what it answered.
-- **A node whose setup fails** (no answer, or no energy unit on a distribution board) is not
-  kept: it is set up again when it next answers a search.
+- **Shows each object as soon as it answers.** Each is asked briefly first, and a question without
+  an answer is sent once more after 4 seconds. An object that doesn't answer (a solar inverter at
+  night, or a distribution board that hasn't given its energy unit) doesn't hold back the others:
+  it is asked again at once with more time, then after 15 seconds and at longer intervals, up to
+  every five minutes. The extension's health says how many have been found but haven't answered.
+- **A node that doesn't say what it is** after three tries is set up again when it next answers a
+  search.
 - **A node that misses two readings** is marked unavailable and shown in the extension's health.
   While it does not respond it is asked every five minutes instead of every `poll_seconds`, and
   it comes back on its next answer or notification. A known host that has never answered is

@@ -98,13 +98,10 @@ impl Codes {
     }
 }
 
-/// What the page needs to draw the code. The addresses are suggestions: the person can change
-/// them, because Irori can't know every way it is reached.
+/// Where a phone can reach this home, as far as Irori knows. These are suggestions: the person can
+/// change them, because Irori can't know every way it is reached.
 #[derive(Debug, Serialize)]
-struct Connect {
-    code: String,
-    /// How many seconds the code lasts.
-    seconds: u64,
+struct Addresses {
     /// Whether Irori serves https itself. The app connects over nothing else at home.
     https: bool,
     fingerprint: Option<String>,
@@ -114,6 +111,55 @@ struct Connect {
     outside_unknown: bool,
 }
 
+impl Addresses {
+    fn find(state: &AppState, from: &Client, headers: &HeaderMap) -> Self {
+        let serving = state.0.serving.get();
+        let fingerprint = serving.and_then(|serving| serving.fingerprint.clone());
+        let host = headers
+            .get(header::HOST)
+            .and_then(|host| host.to_str().ok());
+        let outside = host
+            .filter(|_| from.outside)
+            .map(str::to_owned)
+            .or_else(|| public_address(&state.0.core));
+        Self {
+            https: fingerprint.is_some(),
+            home: serving
+                .filter(|serving| serving.fingerprint.is_some())
+                .and_then(|serving| home_address(host.filter(|_| !from.outside), serving.address)),
+            outside_unknown: outside.is_none() && state.0.core.exposed(),
+            outside,
+            fingerprint,
+        }
+    }
+}
+
+/// What the page needs to draw the code.
+#[derive(Debug, Serialize)]
+struct Connect {
+    code: String,
+    /// How many seconds the code lasts.
+    seconds: u64,
+    #[serde(flatten)]
+    addresses: Addresses,
+}
+
+/// `GET /api/phones/addresses`: what the page fills in before it asks for a code. A code lasts
+/// minutes, so none is made until there is an address to put beside it.
+pub async fn addresses(
+    State(state): State<AppState>,
+    Extension(from): Extension<Client>,
+    Extension(who): Extension<Actor>,
+    headers: HeaderMap,
+) -> Response {
+    let (Some(_), None) = (who.user.as_ref(), who.token.as_ref()) else {
+        return refused(StatusCode::FORBIDDEN, CONNECT_SIGNED_IN.to_owned());
+    };
+    Json(Addresses::find(&state, &from, &headers)).into_response()
+}
+
+const CONNECT_SIGNED_IN: &str = "Sign in with a password to connect a phone.";
+
 /// `POST /api/phones/code`: a sign-in code for the person asking, for their own phone.
 pub async fn make(
     State(state): State<AppState>,
@@ -122,10 +168,7 @@ pub async fn make(
     headers: HeaderMap,
 ) -> Response {
     let (Some(user), None) = (who.user.as_ref(), who.token.as_ref()) else {
-        return refused(
-            StatusCode::FORBIDDEN,
-            "Sign in with a password to connect a phone.".to_owned(),
-        );
+        return refused(StatusCode::FORBIDDEN, CONNECT_SIGNED_IN.to_owned());
     };
     let Some(session) = state.0.auth.live_session(&headers) else {
         return refused(StatusCode::UNAUTHORIZED, "Sign in again.".to_owned());
@@ -136,25 +179,10 @@ pub async fn make(
             "The machine gave no random bytes. Try again.".to_owned(),
         );
     };
-    let serving = state.0.serving.get();
-    let fingerprint = serving.and_then(|serving| serving.fingerprint.clone());
-    let host = headers
-        .get(header::HOST)
-        .and_then(|host| host.to_str().ok());
-    let outside = host
-        .filter(|_| from.outside)
-        .map(str::to_owned)
-        .or_else(|| public_address(&state.0.core));
     Json(Connect {
         code,
         seconds: CODE_LIFE.as_secs(),
-        https: fingerprint.is_some(),
-        home: serving
-            .filter(|serving| serving.fingerprint.is_some())
-            .and_then(|serving| home_address(host.filter(|_| !from.outside), serving.address)),
-        outside_unknown: outside.is_none() && state.0.core.exposed(),
-        outside,
-        fingerprint,
+        addresses: Addresses::find(&state, &from, &headers),
     })
     .into_response()
 }

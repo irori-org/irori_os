@@ -10,11 +10,11 @@ use std::time::Duration;
 
 use irori_config::{Problem, RecorderSection, ServerSettings, Store};
 use irori_core::Core;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use irori_types::{
-    DeviceId, ExtensionId, ExtensionSettings, GoneDevice, Handover, HomeSettings, ProtocolId,
-    Settings, SettingsKey, UniqueId, User, UserId,
+    DeviceId, EntityId, ExtensionId, ExtensionSettings, GoneDevice, Handover, HomeSettings,
+    ProtocolId, Settings, SettingsKey, UniqueId, User, UserId,
 };
 use tokio::sync::Mutex;
 
@@ -323,6 +323,40 @@ impl Config {
         tracing::info!(device = %id, "its extension says it has gone; kept with its names, rooms and history");
         core.apply_settings(settings);
         Ok(())
+    }
+
+    /// Writes down the devices that came into the home with an entity already in it
+    /// (`docs/specs/config.md` §3.2), so they are still in it after a restart.
+    async fn keep_adopted(&self, core: &Core) {
+        let mut store = self.0.lock().await;
+        // Read under the lock: one a person has just removed isn't put back.
+        let adopted = core.adopted_devices();
+        if adopted.is_empty() {
+            return;
+        }
+        report(&store.reload());
+        let mut settings = store.settings();
+        for id in &adopted {
+            settings.devices.entry(id.clone()).or_default().added = true;
+        }
+        // One put on the floorplan by itself is there as its device now, so removing the device
+        // takes it off the plan as for any other.
+        let on: BTreeMap<EntityId, DeviceId> = core
+            .entities()
+            .into_iter()
+            .filter_map(|entity| Some((entity.id, entity.device_id?)))
+            .filter(|(_, device)| adopted.contains(device))
+            .collect();
+        place_as_devices(&mut settings.floorplan, &on);
+        if let Err(error) = store.save(&settings) {
+            tracing::warn!(%error, "could not write down devices of entities already in the home; trying again within the hour");
+            return;
+        }
+        tracing::info!(
+            devices = adopted.len(),
+            "entities already in the home are on devices now; those are added"
+        );
+        core.apply_settings(settings);
     }
 
     /// A device kept as gone is back: it's no longer gone.
@@ -856,6 +890,7 @@ impl Config {
                             tracing::warn!(device = %device.id, error = ?e, "could not note a device is back");
                         }
                     }
+                    Ok(irori_core::Event::DeviceAdded { .. }) => self.keep_adopted(&core).await,
                     Ok(_) => {}
                     // A device back while this lagged is still gone on paper; the next check
                     // below sees it in the home and only clears the note.
@@ -863,6 +898,7 @@ impl Config {
                     Err(RecvError::Closed) => return,
                 },
                 _ = hourly.tick() => {
+                    self.keep_adopted(&core).await;
                     let in_home: BTreeSet<DeviceId> = core.devices().into_iter().map(|d| d.id).collect();
                     for id in core.gone_devices().into_keys().filter(|id| in_home.contains(id)) {
                         let _ = self.back(&core, &id).await;
@@ -944,6 +980,27 @@ impl Config {
 
 /// The people, as the core is told of them (`docs/specs/access.md` §4): who they are, whether
 /// they run the home, and their rooms.
+/// Makes the spots of the entities in `on` those of their devices. A device is on the plan once, so
+/// any other spot of it is a copy.
+fn place_as_devices(plan: &mut irori_types::Floorplan, on: &BTreeMap<EntityId, DeviceId>) {
+    let spots = || plan.floors.values().flat_map(|level| &level.devices);
+    let mut placed: BTreeSet<DeviceId> = spots()
+        .filter(|spot| !spot.copy && spot.entity.is_none())
+        .filter_map(|spot| spot.device.clone())
+        .collect();
+    for spot in plan
+        .floors
+        .values_mut()
+        .flat_map(|level| &mut level.devices)
+    {
+        if let Some(device) = spot.entity.as_ref().and_then(|entity| on.get(entity)) {
+            spot.device = Some(device.clone());
+            spot.entity = None;
+            spot.copy = spot.copy || !placed.insert(device.clone());
+        }
+    }
+}
+
 fn people_of(users: &[User]) -> Vec<irori_core::Person> {
     users
         .iter()
@@ -1349,6 +1406,186 @@ mod tests {
             "off the floorplan"
         );
 
+        host.shutdown().await;
+        Ok(())
+    }
+
+    /// Two entities on the plan that turn out to be on one device: it is drawn once, and its other
+    /// spot is a copy. Otherwise the plan would be refused, and nothing written down.
+    #[test]
+    fn two_spots_that_become_one_device_are_it_and_a_copy() {
+        let device: DeviceId = "demo_box".parse().expect("valid");
+        let spot = |entity: &str| {
+            let point = irori_types::Point { x: 10, y: 20 };
+            let mut spot = irori_types::PlacedDevice::new(device.clone(), point);
+            spot.device = None;
+            spot.entity = Some(entity.parse().expect("valid"));
+            spot
+        };
+        let level = |entity| irori_types::Level {
+            devices: vec![spot(entity)],
+            ..Default::default()
+        };
+        let mut plan = irori_types::Floorplan {
+            floors: [
+                ("ground".parse().expect("valid"), level("light.a")),
+                ("upstairs".parse().expect("valid"), level("light.b")),
+            ]
+            .into(),
+        };
+        let on = ["light.a", "light.b"]
+            .map(|entity| (entity.parse().expect("valid"), device.clone()))
+            .into();
+        place_as_devices(&mut plan, &on);
+        plan.check().expect("a plan that can be saved");
+        let copies: Vec<bool> = plan
+            .floors
+            .values()
+            .flat_map(|level| level.devices.iter().map(|spot| spot.copy))
+            .collect();
+        assert_eq!(copies, [false, true]);
+    }
+
+    /// Hands its context to the test that started it.
+    struct Calendars;
+    static CALENDARS: std::sync::Mutex<
+        Option<tokio::sync::oneshot::Sender<irori_protocol::ProtocolContext>>,
+    > = std::sync::Mutex::new(None);
+
+    impl irori_protocol::Protocol for Calendars {
+        type Config = NoSettings;
+        const MANIFEST: &'static str = r#"
+            [extension]
+            id = "calendars"
+            name = "Calendars"
+            version = "0.1.0"
+            irori = ">=0.0.0"
+
+            [[contributes.protocol]]
+            iot_class = "local_push"
+            entity_kinds = ["calendar"]
+        "#;
+        async fn run(
+            _: NoSettings,
+            ctx: irori_protocol::ProtocolContext,
+        ) -> Result<(), irori_protocol::ProtocolError> {
+            let waiting = CALENDARS.lock().expect("not poisoned").take();
+            if let Some(waiting) = waiting {
+                let _ = waiting.send(ctx);
+            }
+            std::future::pending().await
+        }
+    }
+
+    #[derive(serde::Deserialize, schemars::JsonSchema)]
+    struct NoSettings {}
+
+    async fn calendars(
+        core: &Core,
+    ) -> anyhow::Result<(irori_core::ExtensionHost, irori_protocol::ProtocolContext)> {
+        let (sender, ctx) = tokio::sync::oneshot::channel();
+        *CALENDARS.lock().expect("not poisoned") = Some(sender);
+        let host = irori_core::ExtensionHost::start(
+            core,
+            vec![irori_protocol::builtin::<Calendars>().map_err(anyhow::Error::msg)?],
+            irori_core::Timing::default(),
+        )
+        .map_err(anyhow::Error::msg)?;
+        Ok((host, ctx.await?))
+    }
+
+    /// An entity that was in the home on no device, and whose protocol now gives it one, stays:
+    /// the device is written down as added, its spot on the floorplan is the device's, and it can
+    /// be removed like any other, for good.
+    #[tokio::test]
+    async fn an_entity_in_the_home_that_gets_a_device_stays_and_can_be_removed()
+    -> anyhow::Result<()> {
+        use irori_types::{DeviceDescription, EntityDescription};
+        let dir = tempfile::tempdir()?;
+        let core = core();
+        let config = Config::open_dir(dir.path(), &core);
+        tokio::spawn(config.clone().forget_retired(core.clone()));
+        let (host, ctx) = calendars(&core).await?;
+        let uid = |id: &str| UniqueId::try_from(id).expect("valid");
+        let name = |name: &str| name.parse::<Name>().expect("valid");
+        let calendar = |id: &str| {
+            EntityDescription::new(
+                uid(id),
+                serde_json::from_value(serde_json::json!({ "kind": "calendar" })).expect("valid"),
+            )
+        };
+        ctx.describe_entity(calendar("family").with_name(Some(name("Family"))))
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let before = core.entities().first().cloned().expect("in the home");
+        config
+            .edit(&core, |settings| {
+                let mut placed = irori_types::PlacedDevice::new(
+                    "x".parse().expect("valid"),
+                    irori_types::Point { x: 10, y: 20 },
+                );
+                placed.device = None;
+                placed.entity = Some(before.id.clone());
+                settings.floorplan = irori_types::Floorplan {
+                    floors: [(
+                        "ground".parse().expect("valid"),
+                        irori_types::Level {
+                            devices: vec![placed],
+                            ..Default::default()
+                        },
+                    )]
+                    .into(),
+                };
+                Ok(())
+            })
+            .await
+            .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+
+        for id in ["family", "work"] {
+            ctx.describe_device(DeviceDescription::new(
+                uid(&format!("entity-{id}")),
+                name(id),
+            ))
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+            ctx.describe_entity(
+                calendar(id).with_device_unique_id(Some(uid(&format!("entity-{id}")))),
+            )
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        }
+        let now = core.entities();
+        assert_eq!(now.len(), 1, "the new one waits: {now:?}");
+        assert_eq!(now[0].id, before.id);
+        let device = now[0].device_id.clone().expect("on its device");
+        assert_eq!(core.held_devices().len(), 1);
+
+        let file = dir.path().join("devices.toml");
+        for _ in 0..200 {
+            if core.adopted_devices().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let written = std::fs::read_to_string(&file)?;
+        assert!(written.contains(device.as_str()), "{written}");
+        let spots = |core: &Core| -> Vec<_> {
+            core.floorplan()
+                .floors
+                .into_values()
+                .flat_map(|level| level.devices)
+                .collect()
+        };
+        assert_eq!(spots(&core)[0].device.as_ref(), Some(&device));
+        assert_eq!(spots(&core)[0].entity, None);
+
+        config
+            .forget_device(&core, &device)
+            .await
+            .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        assert!(core.entities().is_empty() && spots(&core).is_empty());
+        assert_eq!(core.held_devices().len(), 2, "both can be added again");
+        assert!(!std::fs::read_to_string(&file)?.contains(device.as_str()));
         host.shutdown().await;
         Ok(())
     }

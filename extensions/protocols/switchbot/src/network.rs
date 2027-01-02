@@ -2,10 +2,14 @@
 //! SwitchBot's servers over the internet, they reach each hub and each device on Wi-Fi of its
 //! own, and a hub reaches the devices behind it over Bluetooth: a device that depends on a hub
 //! hangs off it, so a hub going offline shows what goes with it. A device heard nearby is also
-//! linked straight to Irori over Bluetooth, with its signal, and one heard through an ESPHome
+//! linked to Irori over Bluetooth, with its signal (the map draws this machine's Bluetooth radio
+//! between them), and one heard through an ESPHome
 //! Bluetooth proxy to that proxy. The proxy is drawn as the way into Bluetooth, on the home's
 //! Wi-Fi, by the same host ESPHome draws the board with, so the map joins the two
 //! (`docs/specs/protocols.md` §5.7).
+//!
+//! A device with several ways to Irori lists the one its last change came by first, and the map
+//! sends its messages along that one.
 
 use std::collections::BTreeSet;
 
@@ -16,6 +20,7 @@ use irori_types::{
 
 use crate::ble::Proxy;
 use crate::cloud::Listed;
+use crate::model::Family;
 
 const IRORI: &str = "irori";
 const CLOUD: &str = "cloud";
@@ -29,6 +34,16 @@ pub struct Drawn<'a> {
     /// Heard over Bluetooth lately: by whom (`None` is this machine's radio, else a proxy's id
     /// in ESPHome), with its signal in dBm when the radio said.
     pub heard: Vec<(Option<&'a str>, Option<i16>)>,
+    /// The way its last change came.
+    pub came: Option<&'a Came>,
+}
+
+/// The way a change reached Irori.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Came {
+    /// Over Bluetooth, through this machine's radio (`None`) or a proxy, by its id in ESPHome.
+    Air(Option<String>),
+    Cloud,
 }
 
 /// A proxy's node id on this map.
@@ -39,6 +54,24 @@ fn proxy_node(device: &str) -> String {
         .take(50)
         .collect();
     format!("proxy:{own}")
+}
+
+/// Whether a device has only Bluetooth, so that SwitchBot's servers reach it through a hub or not
+/// at all. Some locks also have Wi-Fi, so a lock isn't one.
+fn only_bluetooth(device_type: &str) -> bool {
+    matches!(
+        Family::of(device_type),
+        Some(
+            Family::Meter { .. }
+                | Family::Contact
+                | Family::Motion
+                | Family::Leak
+                | Family::Bot
+                | Family::Curtain
+                | Family::RollerShade
+                | Family::BlindTilt
+        )
+    )
 }
 
 /// The map. `cloud` is whether there's an account to reach devices through; `proxies` are the
@@ -141,29 +174,39 @@ pub fn draw<'a>(
             detail: Some(listed.device_type.clone()),
             ..node(&listed.id, &listed.name, NetworkRole::Device, Some(medium))
         });
+        // Each way to Irori, with what puts it before the others: whether the last change came by
+        // it, then its signal.
+        let mut ways: Vec<((bool, Option<i16>), NetworkLink)> = Vec::new();
         if through_cloud {
-            links.push(match hub {
-                Some(hub) => link(&listed.id, hub, NetworkMedium::Bluetooth),
-                None => link(&listed.id, CLOUD, NetworkMedium::Internet),
-            });
+            let by_cloud = (device.came == Some(&Came::Cloud), None);
+            match hub {
+                Some(hub) => ways.push((by_cloud, link(&listed.id, hub, NetworkMedium::Bluetooth))),
+                // It is read over Bluetooth, and has no Wi-Fi to reach the servers with.
+                None if heard && only_bluetooth(&listed.device_type) => {}
+                None => ways.push((by_cloud, link(&listed.id, CLOUD, NetworkMedium::Internet))),
+            }
         }
-        let mut linked = false;
         for (via, rssi) in &device.heard {
             let to = match via {
                 None => IRORI.to_owned(),
                 Some(proxy) if drawn.contains(proxy) => proxy_node(proxy),
                 Some(_) => continue,
             };
-            linked = true;
-            links.push(NetworkLink {
+            let last = matches!(device.came, Some(Came::Air(by)) if by.as_deref() == *via);
+            let way = NetworkLink {
                 quality: rssi.map(|dbm| LinkQuality::from_rssi(i64::from(dbm))),
                 reading: rssi.map(|dbm| format!("{dbm} dBm")),
                 ..link(&listed.id, &to, NetworkMedium::Bluetooth)
-            });
+            };
+            ways.push(((last, *rssi), way));
         }
-        if !linked && !through_cloud {
+        // Also when it was heard only through a proxy that is gone: a device on the map has a way
+        // to Irori.
+        if ways.is_empty() {
             links.push(link(&listed.id, IRORI, NetworkMedium::Bluetooth));
         }
+        ways.sort_by_key(|(first, _)| std::cmp::Reverse(*first));
+        links.extend(ways.into_iter().map(|(_, way)| way));
     }
     let heard = devices.iter().any(|d| !d.heard.is_empty());
     Network {
@@ -200,6 +243,7 @@ mod tests {
             listed,
             through_cloud: true,
             heard: Vec::new(),
+            came: None,
         }
     }
 
@@ -236,6 +280,7 @@ mod tests {
                 listed: &meter,
                 through_cloud: false,
                 heard: vec![(None, Some(-61))],
+                came: None,
             }],
             false,
             &[],
@@ -246,6 +291,71 @@ mod tests {
         assert_eq!((link.from.as_str(), link.to.as_str()), ("METER1", "irori"));
         assert_eq!(link.reading.as_deref(), Some("-61 dBm"));
         assert!(link.quality.is_some());
+    }
+
+    #[test]
+    fn a_sensor_heard_nearby_with_no_hub_is_not_linked_to_the_cloud() {
+        let meter = Listed {
+            device_type: "MeterPro".to_owned(),
+            ..listed("METER1", None)
+        };
+        let plug = Listed {
+            device_type: "Plug Mini (JP)".to_owned(),
+            ..listed("PLUG1", None)
+        };
+        let near = |listed| Drawn {
+            heard: vec![(None, Some(-61))],
+            ..through_cloud(listed)
+        };
+        let map = draw([near(&meter), near(&plug)], true, &[]);
+        map.validate().expect("a map the core accepts");
+        let ways = |id: &str| -> Vec<&str> {
+            map.links
+                .iter()
+                .filter(|l| l.from == id)
+                .map(|l| l.to.as_str())
+                .collect()
+        };
+        assert_eq!(ways("METER1"), ["irori"]);
+        assert_eq!(ways("PLUG1"), ["irori", "cloud"], "a plug has Wi-Fi");
+        let map = draw([through_cloud(&meter)], true, &[]);
+        assert!(
+            map.links
+                .iter()
+                .any(|l| l.from == "METER1" && l.to == "cloud"),
+            "not heard, so the cloud is how it is read"
+        );
+    }
+
+    #[test]
+    fn the_way_the_last_change_came_is_listed_first_then_the_strongest() {
+        let meter = listed("METER1", Some("HUB1"));
+        let hub = listed("HUB1", None);
+        let proxy = Proxy {
+            device: "aa".into(),
+            name: "Hall proxy".into(),
+            host: None,
+            online: true,
+        };
+        let first = |came: Option<Came>| {
+            let near = Drawn {
+                heard: vec![(None, Some(-80)), (Some("aa"), Some(-50))],
+                came: came.as_ref(),
+                ..through_cloud(&meter)
+            };
+            let map = draw(
+                [through_cloud(&hub), near],
+                true,
+                std::slice::from_ref(&proxy),
+            );
+            map.validate().expect("a map the core accepts");
+            let link = map.links.iter().find(|l| l.from == "METER1");
+            link.expect("linked").to.clone()
+        };
+        assert_eq!(first(None), proxy_node("aa"));
+        assert_eq!(first(Some(Came::Air(None))), "irori");
+        assert_eq!(first(Some(Came::Air(Some("aa".into())))), proxy_node("aa"));
+        assert_eq!(first(Some(Came::Cloud)), "HUB1");
     }
 
     #[test]
@@ -271,6 +381,7 @@ mod tests {
                 listed: &meter,
                 through_cloud: false,
                 heard: vec![(Some("11:22:33:44:55:66"), Some(-81)), (None, Some(-90))],
+                came: None,
             }],
             false,
             &proxies,

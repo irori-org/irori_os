@@ -192,11 +192,11 @@ pub fn settings_brief(picture: &SettingsPicture, budget: usize, on_page: bool) -
 fn settings_at(picture: &SettingsPicture, tight: u8, on_page: bool) -> String {
     let mut out = String::from(if on_page {
         "The person is on Irori's Settings page and is asking about Irori itself: its settings, \
-         the machine, floors and areas, extensions, and its log. This is what Settings holds \
+         the machine, floors and rooms, extensions, and its log. This is what Settings holds \
          right now.\n"
     } else {
         "\nIrori itself, as its Settings page has it right now: the machine, the assistant, \
-         floors and areas, extensions, and its log.\n"
+         floors and rooms, extensions, and its log.\n"
     });
     out.push_str("\nSystem:\n");
     for line in &picture.system {
@@ -210,13 +210,13 @@ fn settings_at(picture: &SettingsPicture, tight: u8, on_page: bool) -> String {
     for line in &picture.assistant {
         out.push_str(&format!("- {line}\n"));
     }
-    out.push_str("\nFloors and areas, with the devices assigned to each area:\n");
+    out.push_str("\nFloors and rooms, with the devices assigned to each room:\n");
     if picture.floors.is_empty() && picture.places.is_empty() {
         out.push_str("- None yet.\n");
     }
     let listed = |out: &mut String, place: &Place| {
         let name = if place.area.is_empty() {
-            "Devices in no area"
+            "Devices in no room"
         } else {
             &place.area
         };
@@ -236,7 +236,7 @@ fn settings_at(picture: &SettingsPicture, tight: u8, on_page: bool) -> String {
             listed(&mut out, place);
         }
         if !any {
-            out.push_str("  - no areas\n");
+            out.push_str("  - no rooms\n");
         }
     }
     let loose: Vec<&Place> = picture
@@ -364,9 +364,9 @@ mod tests {
         let kitchen = text.find("Kitchen: Kettle, Lamp").expect("the kitchen");
         let attic = text.find("Floor \"Attic\"").expect("the attic");
         assert!(ground < kitchen && kitchen < attic, "{text}");
-        assert!(text.contains("no areas"), "{text}");
+        assert!(text.contains("no rooms"), "{text}");
         assert!(text.contains("Shed: no devices"), "{text}");
-        assert!(text.contains("Devices in no area: Stray plug"), "{text}");
+        assert!(text.contains("Devices in no room: Stray plug"), "{text}");
         assert!(text.contains("host: broker.local"), "{text}");
         // The newest twelve of the twenty.
         assert!(text.contains("WARN line 19") && text.contains("WARN line 8"));

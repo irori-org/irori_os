@@ -98,6 +98,7 @@ pub fn Settings() -> impl IntoView {
             restart_from.set(None);
         }
     });
+    let asking = RwSignal::new(false);
     let restart = move || {
         if restarting.get_untracked() {
             return;
@@ -109,15 +110,6 @@ pub fn Settings() -> impl IntoView {
         let Some(boot_id) = live.health.get_untracked().map(|health| health.boot_id) else {
             return;
         };
-        if !window()
-            .confirm_with_message(
-                "Restart Irori? It restarts in the same container or service. The page is \
-                 unavailable for a few seconds, and all devices reconnect.",
-            )
-            .unwrap_or(false)
-        {
-            return;
-        }
         restarting.set(true);
         restart_from.set(Some(boot_id));
         spawn_local(async move {
@@ -231,13 +223,26 @@ pub fn Settings() -> impl IntoView {
                     // which instance this is — arming without one would let the old
                     // instance's own answer clear the button before the restart happened.
                     disabled=move || restarting.get() || live.health.get().is_none()
-                    on:click=move |_| restart()
+                    on:click=move |_| asking.set(true)
                 >
                     {move || if restarting.get() { "Restarting…" } else { "Restart" }}
                 </button>
             })}
         </crate::start::Hero>
 
+        {move || asking.get().then(|| view! {
+            <crate::modal::Confirm
+                title="Restart Irori?".to_owned()
+                yes="Restart"
+                on_yes=move |()| restart()
+                on_close=move |()| asking.set(false)
+            >
+                <p>
+                    "Irori restarts in the same container or service. The page is unavailable for "
+                    "a few seconds, and all devices reconnect."
+                </p>
+            </crate::modal::Confirm>
+        })}
         {move || trouble.get().map(|why| view! { <p class="banner">{why}</p> })}
         // What Irori lost by falling behind in the last day. Beside the System row, so only for
         // whoever sees that; nothing at all in a home that kept up (issue #97).
@@ -301,7 +306,7 @@ pub fn Settings() -> impl IntoView {
             {move || (!limited()).then(|| row(
                 "floors-and-areas",
                 Icon::Places,
-                "Floors and areas",
+                "Floors and rooms",
                 (move || arrangement.get()).into_any(),
                 view! { <crate::places::Section /> }.into_any(),
             ))}

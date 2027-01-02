@@ -8,7 +8,7 @@
     <string name="setup_title">Connect to your home</string>
     <string name="setup_intro">Scan the QR code that Irori shows in Settings, Phone app. It fills in the addresses and signs you in.\n\nYou can also enter one address or both. With both, the app uses the home address when it answers and the outside address when it does not. If you enter them, you sign in once at each address.</string>
     <string name="home_address">Home address</string>
-    <string name="home_address_help">The address of Irori on your home network, for example 192.168.1.20:8480. Irori must run with --tls. Connect the phone to your home network before you save it.</string>
+    <string name="home_address_help">The address of Irori on your home network, for example 192.168.1.20:8480. Connect the phone to your home network before you save it.</string>
     <string name="outside_address">Outside address</string>
     <string name="outside_address_help">The address of Irori from the internet, for example home.example.com through a Cloudflare Tunnel.</string>
     <string name="save">Save</string>
@@ -30,10 +30,10 @@
 
     <string name="error_no_address">Enter at least one address.</string>
     <string name="error_not_an_address">This is not a valid address. Enter a name or an IP address, with a port if necessary.</string>
-    <string name="error_https_only">The app connects over https only. Start Irori with --tls, then enter the address without http://.</string>
+    <string name="error_https_only">The app connects over https only. Enter the address without http://.</string>
     <string name="error_same_address">The two addresses are the same. Enter it once.</string>
     <string name="error_home_no_answer">Nothing answers at the home address. Make sure that the phone is on your home network and that Irori runs.</string>
-    <string name="error_home_no_https">The home address answers, but not over https. Start Irori with --tls.</string>
+    <string name="error_home_no_https">The home address answers, but not over https. Update Irori, or start it with --tls.</string>
     <string name="error_home_not_irori">The home address answers, but it is not Irori.</string>
 
     <string name="certificate_title">Is this your Irori?</string>

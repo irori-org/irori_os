@@ -21,6 +21,8 @@
 //! a power sensor and a signal sensor: the same plug Irori's own MQTT extension reaches through
 //! Zigbee2MQTT, for trying a handover (`docs/specs/config.md` §3.11) by hand.
 //!
+//! `--alone` adds a calendar, a to-do list and a helper that are on no device.
+//!
 //! `--energy` adds an electricity meter that counts energy, and `--statistics-days <n>` says how
 //! long ago Home Assistant began keeping statistics, for trying their import by hand.
 
@@ -47,6 +49,35 @@ fn text_arg(name: &str, default: &str) -> String {
         .unwrap_or_else(|| default.to_owned())
 }
 
+/// What Home Assistant often has on no device.
+fn alone(world: &mut World) {
+    world
+        .entity(
+            "alone-calendar",
+            "calendar.family",
+            None,
+            "off",
+            json!({ "friendly_name": "Family calendar" }),
+        )
+        .named("Family calendar")
+        .entity(
+            "alone-list",
+            "todo.shopping",
+            None,
+            "2",
+            json!({ "friendly_name": "Shopping list", "supported_features": 15 }),
+        )
+        .named("Shopping list")
+        .entity(
+            "alone-helper",
+            "input_boolean.guests",
+            None,
+            "off",
+            json!({ "friendly_name": "Guests staying" }),
+        )
+        .named("Guests staying");
+}
+
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     let port = u16::try_from(arg("--port", 0)).unwrap_or(0);
@@ -59,6 +90,9 @@ async fn main() -> std::io::Result<()> {
     world.admin = !std::env::args().any(|a| a == "--not-admin");
     if std::env::args().any(|a| a == "--automations") && devices > 0 {
         automations(&mut world);
+    }
+    if std::env::args().any(|a| a == "--alone") {
+        alone(&mut world);
     }
     if std::env::args().any(|a| a == "--energy") {
         energy(&mut world);

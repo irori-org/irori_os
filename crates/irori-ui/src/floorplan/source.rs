@@ -97,7 +97,7 @@ pub(super) fn Source(
                     {apply.map(|apply| view! {
                         <button
                             type="button"
-                            class="solid"
+                            class="primary"
                             on:click=move |_| match read(&text.get_untracked()) {
                                 Ok(plan) => apply.run(plan),
                                 Err(why) => trouble.set(Some(why)),

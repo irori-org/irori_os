@@ -129,7 +129,7 @@ pub fn what(entry: &AuditEntry) -> String {
         "folder_added" => named("added the folder"),
         "file_restored" => named("restored the file"),
         "kept_file_removed" => named("permanently deleted a kept version of"),
-        "restore_cancelled" => "cancelled a restore".to_owned(),
+        "restore_cancelled" => "canceled a restore".to_owned(),
         "restore_asked" => named("asked for a restore from"),
         "restore_applied" => named("applied the restore of"),
         // Irori's own notes about the log say it in their detail.
@@ -239,9 +239,9 @@ pub fn Section(
         <div class="activity-bar">
             <label class="activity-who">
                 <span class="muted small">"Who"</span>
-                <select on:change=move |event| person.set(event_target_value(&event))
+                <select class="field-select" on:change=move |event| person.set(event_target_value(&event))
                     prop:value=move || person.get()>
-                    <option value="">"Everybody"</option>
+                    <option value="">"All users"</option>
                     <For each=move || people.get() key=|user| user.id.clone() let:user>
                         <option value=user.id.to_string()>{user.name.as_str().to_owned()}</option>
                     </For>

@@ -273,7 +273,7 @@ fn Item(extension: ExtensionId, through: String, item: Waiting) -> impl IntoView
                         />
                         <button
                             type="submit"
-                            class="add"
+                            class="primary"
                             disabled=move || {
                                 sending.get()
                                     || value.get().trim().is_empty()

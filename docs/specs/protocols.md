@@ -760,7 +760,8 @@ between, and its devices, with what reaches what. The Devices page's **Network m
 every protocol's maps as one home: each map's `controller` is Irori, so they all meet in the
 middle, and an `access_point` with the same id in two maps (the home's Wi-Fi, for Matter and
 ESPHome; `access_point_id` makes it from the access point's MAC address, or `wifi` when that isn't
-known) is one. Only the home's own devices are drawn: a node whose `device_unique_id` isn't a
+known) is one. A `bluetooth` link to the `controller` goes through a **Bluetooth** node, the radio of
+the machine that runs Irori, which is also one for every map. Only the home's own devices are drawn: a node whose `device_unique_id` isn't a
 device in the home is left out, unless an added device's way to Irori runs through it, and a map
 with none of the home's devices on it isn't drawn at all. Two maps of the same name say whose each
 is ("Matter (Demo)"). A device's messages travel along its path to Irori, at most one spark a
@@ -791,6 +792,11 @@ reads them, every few seconds (`GET /api/network`, [api.md](api.md) §3).
 | `links[].reading` | string, ≤ 16 | no | What was measured, for the link's label and the side panel: "-61 dBm", "LQI 148", "USB" |
 | `links[].detail` | string, ≤ 200 | no | |
 
+A device on `bluetooth` can have several links towards Irori: two proxies hear it, or a proxy and
+its vendor's hub. Its protocol lists the one its last change came by first, and sends the map
+before it reports that change. The device's messages are drawn along that link. The layout doesn't
+follow it, so the device stays where it is.
+
 At most 8 maps per protocol, each with at most 512 nodes and 2048 links. A map with a link to a
 node it doesn't have, or an id used twice, is refused (and logged), and the last good ones stay.
 
@@ -807,8 +813,12 @@ What draws a map today:
   sensor.
 - **SwitchBot**: Irori, then "SwitchBot cloud" over the internet, then each hub and each device on
   Wi-Fi of its own, and the devices behind a hub hanging off it over Bluetooth. A device heard
-  nearby hangs off Irori over Bluetooth, and one heard through an ESPHome Bluetooth proxy off that
-  proxy (§5.7), each with its signal.
+  nearby hangs off this machine's Bluetooth radio, and one heard through an ESPHome Bluetooth proxy
+  off that proxy (§5.7), each with its signal. One that has only Bluetooth and no hub isn't linked
+  to the cloud while it is heard. Messages are drawn through the proxy, the radio or the cloud that
+  delivered the change.
+- **ECHONET Lite**: each device on the home's network, straight from Irori. A device doesn't say
+  whether it is on Wi-Fi or on a cable.
 - **ONVIF Cameras**: each camera, wired straight to Irori or on the home's Wi-Fi. A Reolink says which
   through its own API; another camera through ONVIF's network interfaces when it gives their
   type, and one that doesn't say is drawn on Wi-Fi.
@@ -842,7 +852,8 @@ The owner's home (`GET /api/home`, [api.md](api.md) §3) shows the proposal on t
 `suggested_layout`, holding only the floors and rooms the home doesn't have by those names yet,
 matched as a `suggested_area` is (trimmed, ignoring case; [config.md](config.md) §5). Once the home
 has them all the field is gone, so an extension that never proposes anything looks exactly as it
-did. A room the owner removes later is proposed again while the protocol still names it.
+did. The page offers it above the devices the extension found, as the step to take before adding
+them. A room the owner removes later is proposed again while the protocol still names it.
 
 Accepting (`POST /api/extensions/{id}/layout`) carries what the owner was shown, and makes the
 missing floors and rooms that are both in it and still proposed, in one edit of `areas.toml`, each

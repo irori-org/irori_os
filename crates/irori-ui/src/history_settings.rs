@@ -213,7 +213,7 @@ pub fn Section(
                     </span>
                     <button
                         type="button"
-                        class="add-one"
+                        class="add-one primary"
                         class:busy=move || saving.get()
                         class:done=move || done.get()
                         disabled=move || saving.get() || !changed()

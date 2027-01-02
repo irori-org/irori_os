@@ -56,8 +56,12 @@ pub fn Welcome() -> impl IntoView {
     let crate::users::People(people) = expect_context::<crate::users::People>();
 
     let step = RwSignal::new(0usize);
+    // Whether Home Assistant was chosen on the first step.
+    let connecting = RwSignal::new(false);
     let go = move |to: usize| {
-        let forward = to > step.get_untracked();
+        // By the dots and not the numbers: Home Assistant's step comes before the last.
+        let connecting = connecting.get_untracked();
+        let forward = place_of(to, connecting) > place_of(step.get_untracked(), connecting);
         transition::around(transition::step(forward), move || step.set(to));
     };
     let trouble = RwSignal::new(None::<String>);
@@ -77,8 +81,7 @@ pub fn Welcome() -> impl IntoView {
     // What was set on the way, for the last step to say back.
     let made = RwSignal::new(None::<String>);
     let placed = RwSignal::new(None::<HomeSettings>);
-    // Whether Home Assistant was chosen on the first step, and what came of it.
-    let connecting = RwSignal::new(false);
+    // What came of connecting to Home Assistant.
     let brought = RwSignal::new(None::<crate::welcome_ha::Brought>);
     // Somebody is already the owner when the welcome is opened again from Settings.
     let has_owner = move || session.with(|s| s.as_ref().is_some_and(|s| s.setup.owner));

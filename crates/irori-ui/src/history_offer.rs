@@ -228,8 +228,8 @@ pub fn HistoryOffer(extension: ExtensionId) -> impl IntoView {
                                 <input
                                     class="filter"
                                     type="search"
-                                    placeholder="Filter by name or id"
-                                    aria-label="Filter the sensors"
+                                    placeholder="Search by name or ID"
+                                    aria-label="Search the sensors"
                                     prop:value=filter
                                     on:input:target=move |ev| filter.set(ev.target().value())
                                 />

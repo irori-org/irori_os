@@ -271,6 +271,7 @@ fn named_read(rest: &str) -> bool {
             | "assistant"
             | "recorder"
             | "network"
+            | "phones/addresses"
     ) || rest.starts_with("history/")
         // What happened on a device: the history of its entities.
         || activity_path(rest)

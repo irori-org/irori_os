@@ -1025,6 +1025,62 @@ async fn an_older_repeat_from_a_proxy_leaves_its_newer_signal_on_the_map() {
     world.shutdown().await;
 }
 
+/// Two proxies hear one meter, and each in turn is the one that passes a change on. The map lists
+/// that proxy's link first, and has it before the change is reported.
+#[tokio::test]
+async fn the_map_says_which_proxy_passed_the_last_change_on() {
+    let (radio, heard) = mpsc::channel(8);
+    let world = world_hearing(None, BTreeMap::new(), FAST, Some(heard)).await;
+    let proxy = |device: &str| crate::ble::Proxy {
+        device: device.into(),
+        name: format!("Proxy {device}"),
+        host: None,
+        online: true,
+    };
+    radio
+        .send(crate::ble::Radio::Proxies(vec![proxy("aa"), proxy("bb")]))
+        .await
+        .expect("listening");
+    let first = |log: &Log| {
+        log.networks
+            .iter()
+            .flat_map(|network| &network.links)
+            .find(|link| link.from == "AABBCCDDEE12")
+            .map(|link| link.to.clone())
+    };
+    // A battery level, and who passes it on. The same level again, by the other, is no change.
+    for (battery, by, way) in [
+        (76, "aa", "proxy:aa"),
+        (76, "bb", "proxy:aa"),
+        (75, "bb", "proxy:bb"),
+        (74, "aa", "proxy:aa"),
+    ] {
+        let mut advert = meter_advert("AABBCCDDEE12");
+        advert.address = Some([0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x12]);
+        advert.service.insert(
+            crate::ble::advert::SERVICE.to_owned(),
+            vec![0x35, 0, battery],
+        );
+        radio
+            .send(crate::ble::Radio::Proxied {
+                advert,
+                proxy: by.into(),
+                age: Duration::ZERO,
+            })
+            .await
+            .expect("listening");
+        world
+            .until("the way the change came", |log| {
+                (first(log).as_deref() == Some(way)).then_some(())
+            })
+            .await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let now = first(&world.log.lock().expect("log"));
+        assert_eq!(now.as_deref(), Some(way), "battery {battery} by {by}");
+    }
+    world.shutdown().await;
+}
+
 /// Adverts aren't signed, so anything in range can announce any number of devices. The list
 /// of devices only Bluetooth knows stops at `MAX_HEARD`, and the first ones heard are kept.
 #[tokio::test]

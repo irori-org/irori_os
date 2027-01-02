@@ -284,6 +284,8 @@ struct Known {
     /// The last command it took, and when: what its adverts and SwitchBot's events say soon
     /// after is on that command's behalf.
     commanded: Option<(ContextId, Instant)>,
+    /// The way its last change came, for the map.
+    came: Option<network::Came>,
     /// When the last change SwitchBot sent happened (Unix milliseconds, SwitchBot's clock).
     event_at: Option<u64>,
     /// When a change of its bolt, door, contact or leak last came in, from an event or from the
@@ -321,6 +323,7 @@ impl Known {
             heard_at: None,
             advert_at: None,
             commanded: None,
+            came: None,
             event_at: None,
             told_at: None,
             advert_said: Reading::default(),
@@ -914,10 +917,27 @@ impl World {
                 .filter(|(_, ear)| ear.at.elapsed() < self.timing.heard)
                 .map(|(via, ear)| (via.as_deref(), ear.rssi))
                 .collect(),
+            came: known.came.as_ref(),
         });
         let map = network::draw(devices, self.cloud.is_some(), &self.proxies);
         self.ctx.set_networks(vec![map]).await;
         self.map_dirty = false;
+    }
+
+    /// Reports a change of a device that isn't among `devices` just now, and puts it back. When the
+    /// change came another way than the last one, the map is sent first, so that the message is
+    /// drawn along the way it came.
+    async fn came_by(&mut self, mut known: Known, came: network::Came, by: Option<ContextId>) {
+        let id = known.listed.id.clone();
+        let moved = known.came.as_ref() != Some(&came);
+        known.came = Some(came);
+        self.devices.insert(id.clone(), known);
+        if moved {
+            self.draw().await;
+        }
+        if let Some(known) = self.devices.get(&id) {
+            self.report(known, by, false);
+        }
     }
 
     fn heard_lately(&self, id: &str) -> bool {
@@ -1137,10 +1157,10 @@ impl World {
             // An answer can repeat what this ear already heard later.
             Some(before) if before.at > at => {}
             Some(before) if quality(before) == quality(&ear) => {
-                ears.insert(via, ear);
+                ears.insert(via.clone(), ear);
             }
             _ => {
-                ears.insert(via, ear);
+                ears.insert(via.clone(), ear);
                 self.map_dirty = true;
             }
         }
@@ -1178,9 +1198,11 @@ impl World {
                 let _ = self.describe(&mut known).await;
             }
             let caused_by = known.commanded_lately();
-            self.report(&known, caused_by, false);
+            self.came_by(known, network::Came::Air(via), caused_by)
+                .await;
+        } else {
+            self.devices.insert(mac.clone(), known);
         }
-        self.devices.insert(mac.clone(), known);
         self.set_available(&mac, true).await;
     }
 
@@ -1592,9 +1614,10 @@ impl World {
             self.readings_dirty = true;
             self.reshape(&mut known).await;
             let caused_by = known.commanded_lately();
-            self.report(&known, caused_by, false);
+            self.came_by(known, network::Came::Cloud, caused_by).await;
+        } else {
+            self.devices.insert(event.id.clone(), known);
         }
-        self.devices.insert(event.id.clone(), known);
         self.set_available(&event.id, true).await;
     }
 
@@ -2016,11 +2039,16 @@ impl World {
                     }
                     known.distrusted = contradicted;
                 }
+                let before = known.reading.clone();
                 known.reading.merge(reading);
                 self.readings_dirty = true;
                 self.reshape(&mut known).await;
-                self.report(&known, caused_by, false);
-                self.devices.insert(id.to_owned(), known);
+                // An answer that says nothing new isn't a change, and leaves the way as it was.
+                let came = match known.came.clone() {
+                    Some(came) if known.reading == before => came,
+                    _ => network::Came::Cloud,
+                };
+                self.came_by(known, came, caused_by).await;
                 Some(online)
             }
             Err(CloudError::DeviceOffline | CloudError::HubOffline) => {

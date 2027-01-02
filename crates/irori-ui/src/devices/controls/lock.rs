@@ -147,10 +147,9 @@ pub(crate) fn lock_control(
                             />
                         </label>
                     })}
-                    <div class="ext-actions">
+                    <div class="confirm-actions">
                         <button
                             type="button"
-                            class="danger"
                             on:click=move |_| {
                                 code.set(String::new());
                                 asking.set(None);
@@ -160,7 +159,7 @@ pub(crate) fn lock_control(
                         </button>
                         <button
                             type="button"
-                            class="add solid"
+                            class="primary"
                             disabled=move || needs_code && code.get().is_empty()
                             on:click=move |_| send(action)
                         >

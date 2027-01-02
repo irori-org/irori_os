@@ -485,13 +485,12 @@ fn step_view(
             // The page that the link leads to finishes the step. The form is only for when it
             // does not come back.
             let form = if comes_back && link.is_some() {
-                view! {
-                    <details class="setup-by-hand">
-                        <summary>"The page did not open Irori?"</summary>
-                        {form}
-                    </details>
-                }
-                .into_any()
+                crate::fold::quiet_fold(
+                    "setup-by-hand",
+                    "The page did not open Irori?".to_owned(),
+                    false,
+                    form.into_any(),
+                )
             } else {
                 form.into_any()
             };
@@ -553,7 +552,7 @@ fn PlainAction(
     view! {
         <button
             type="button"
-            class=if quiet { "quiet-button setup-put-off" } else { "press setup-finish" }
+            class=if quiet { "quiet-button setup-put-off" } else { "primary setup-finish" }
             disabled=move || sending.get()
             on:click=move |_| {
                 let id = id.clone();
@@ -650,7 +649,7 @@ fn found(
                 <p>{format!("Irori found: {}.", held.join(", "))}</p>
                 <button
                     type="button"
-                    class="press setup-finish"
+                    class="primary setup-finish"
                     disabled=move || adding.get()
                     on:click=add
                 >

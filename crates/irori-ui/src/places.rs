@@ -71,7 +71,7 @@ pub fn summary(floors: usize, areas: usize, unassigned: usize) -> String {
     };
     let mut said = vec![
         counted(floors, "floor", "floors"),
-        counted(areas, "area", "areas"),
+        counted(areas, "room", "rooms"),
     ];
     if unassigned > 0 {
         said.push(format!("{unassigned} unassigned"));
@@ -393,7 +393,7 @@ pub fn Section() -> impl IntoView {
                 view! {
                     {floors.is_empty().then(|| view! {
                         <p class="muted small places-note">
-                            "No floors yet. A floor is a level of the home and contains areas. "
+                            "No floors yet. A floor is a level of the home and contains rooms. "
                             "Level 0 is the entrance level, 1 is above it and -1 is below it."
                         </p>
                     })}
@@ -435,7 +435,7 @@ pub fn Section() -> impl IntoView {
                             places,
                             None,
                             unassigned,
-                            "No devices. Drag a device out of its area to unassign it.",
+                            "No devices. Drag a device out of its room to unassign it.",
                             travels,
                         )}
                     </div>
@@ -503,7 +503,7 @@ fn floor_row(
             {remove(
                 places,
                 format!("floor:{remove_id}"),
-                format!("Remove {label}. Its areas stay, on no floor."),
+                format!("Remove {label}. Its rooms stay, on no floor."),
                 move || {
                     let id = remove_id.clone();
                     places.send(async move { api::remove_floor(&id).await });
@@ -520,7 +520,7 @@ fn floor_row(
                 .map(|area| area_row(places, area, devices, travels))
                 .collect_view()}
             {id.clone().map(|id| {
-                composer(places, Composing::NewArea(id), "Add area", "Kitchen", false, 0)
+                composer(places, Composing::NewArea(id), "Add room", "Kitchen", false, 0)
             })}
         </div>
     }
@@ -726,7 +726,7 @@ fn chip(places: Places, device: Device, travels: bool) -> AnyView {
 
 /// The one composer everything is made and renamed with: a name, and for a floor its level.
 ///
-/// With a `call` it has a quiet button of its own ("Add area") that opens it; without, it is
+/// With a `call` it has a quiet button of its own ("Add room") that opens it; without, it is
 /// opened by the row it renames. It rolls down where the thing will appear, Enter saves, Escape
 /// puts it away, and what's wrong with what was typed is said underneath.
 fn composer(
@@ -764,7 +764,7 @@ fn composer(
         view! {
             <button
                 type="button"
-                class="namer-call"
+                class="adder"
                 aria-expanded=move || open.get().to_string()
                 on:click=move |_| {
                     if open.get_untracked() {
@@ -774,7 +774,7 @@ fn composer(
                     }
                 }
             >
-                <span class="namer-plus" aria-hidden="true">{icon(Icon::Add)}</span>
+                <span class="plus" aria-hidden="true">"+"</span>
                 {call}
             </button>
         }
@@ -826,11 +826,11 @@ fn composer(
                                 </button>
                             </span>
                         })}
-                        <button type="submit" class="add solid">
-                            {if is_new { "Add" } else { "Save" }}
-                        </button>
                         <button type="button" on:click=move |_| places.composing.set(None)>
                             {if is_new { "Done" } else { "Cancel" }}
+                        </button>
+                        <button type="submit" class="primary">
+                            {if is_new { "Add" } else { "Save" }}
                         </button>
                     </form>
                     {move || {
@@ -900,9 +900,9 @@ fn device_count(devices: usize) -> String {
 
 fn area_count(areas: usize) -> String {
     match areas {
-        0 => "no areas".to_owned(),
-        1 => "1 area".to_owned(),
-        n => format!("{n} areas"),
+        0 => "no rooms".to_owned(),
+        1 => "1 room".to_owned(),
+        n => format!("{n} rooms"),
     }
 }
 
@@ -942,9 +942,9 @@ mod tests {
 
     #[test]
     fn the_arrangement_reads_as_a_person_would_say_it() {
-        assert_eq!(summary(0, 0, 0), "0 floors · 0 areas");
-        assert_eq!(summary(1, 8, 0), "1 floor · 8 areas");
-        assert_eq!(summary(2, 1, 3), "2 floors · 1 area · 3 unassigned");
+        assert_eq!(summary(0, 0, 0), "0 floors · 0 rooms");
+        assert_eq!(summary(1, 8, 0), "1 floor · 8 rooms");
+        assert_eq!(summary(2, 1, 3), "2 floors · 1 room · 3 unassigned");
     }
 
     #[test]
@@ -952,6 +952,6 @@ mod tests {
         assert_eq!(device_count(0), "no devices");
         assert_eq!(device_count(1), "1 device");
         assert_eq!(device_count(4), "4 devices");
-        assert_eq!(area_count(2), "2 areas");
+        assert_eq!(area_count(2), "2 rooms");
     }
 }

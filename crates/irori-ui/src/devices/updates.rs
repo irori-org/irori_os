@@ -190,11 +190,11 @@ pub(crate) fn Updates() -> impl IntoView {
                         "finishes. Devices on the same network are updated one at a time, so "
                         "this can take some time."
                     </p>
-                    <div class="ext-actions">
-                        <button type="button" class="danger" on:click=move |_| asking.set(false)>
+                    <div class="confirm-actions">
+                        <button type="button" on:click=move |_| asking.set(false)>
                             "Cancel"
                         </button>
-                        <button type="button" class="add solid" on:click=move |_| install_all()>
+                        <button type="button" class="primary" on:click=move |_| install_all()>
                             "Update all"
                         </button>
                     </div>

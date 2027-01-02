@@ -455,7 +455,7 @@ pub fn Section() -> impl IntoView {
                 </span>
                 <button
                     type="button"
-                    class="add-one"
+                    class="add-one primary"
                     class:busy=move || saving.get()
                     class:done=move || done.get()
                     // The zone is the part that's needed: without one there is nothing to save.

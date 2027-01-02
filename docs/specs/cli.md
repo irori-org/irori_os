@@ -95,6 +95,7 @@ refuses unless `--yes` is set. `--yes` does not skip the full-access sentence.
 | `backup` | `create`, `list`, `verify`, `restore`, `key`. Works on the files of a home (`--config`, `--data`), not the API, so it runs with no server; `restore` needs it stopped (`--keep-history`, or `--only settings,extensions,state,history,activity`; without `--only` the activity log stays as it is). A encrypted backup asks for its key (`--key`, `IRORI_BACKUP_KEY`). See `docs/specs/backup.md`. |
 | `logs` | What this Irori has said since it started. |
 | `restart` | Start this Irori again. It stays where it runs. |
+| `update` | Look for a new version of Irori, ask, install it, and wait until it is back. `--check` only looks. See below. |
 | `automations` | Flows. Also `rules`. The extension has to be installed. |
 | `dashboards` | `list`, `push <dir> [--id]`, `pull <id> <dir>`, `versions <id>`, `restore <id> <version>`, `remove <id>`, `guide` ([dashboards.md](dashboards.md) §8). Pushing needs an owner's sign-in (`irori login`) |
 | `assistant` | Only in a build with the assistant. |
@@ -136,6 +137,22 @@ command does. With `--json`, each frame is its own document, and so is each line
 
 `place set` takes `--latitude`, `--longitude`, `--timezone`, and an optional `--label`.
 The label is the place's name, not a name for the home.
+
+## `irori update`
+
+The server does the work, the same as the install button on its page: it makes a backup, checks
+the download, replaces its own binary and restarts. So `--url` updates an Irori elsewhere.
+
+The command asks the server to look for a release, and shows the version and where its notes are.
+On a terminal it then asks; a pipe and `--json` need `--yes`. It ends when the new version
+answers, or with the reason that the install failed. An Irori that cannot replace itself (a
+container image, a build from source) says that a new version exists, and exits 1.
+
+A version that was skipped is not installed. Extensions update separately: the command names those
+with an update, and `irori extensions install <id> --update` installs one.
+
+`--json` prints `version` (the one that runs now), `latest_version`, `available`, `updated`, and
+`extensions` (the ids with an update).
 
 ## `irori uninstall`
 

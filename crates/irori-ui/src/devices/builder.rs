@@ -559,11 +559,11 @@ pub(crate) const HELPER_KINDS: [HelperKind; 24] = [
     },
     HelperKind {
         table: "mould_risk",
-        word: "Mould risk",
+        word: "Mold risk",
         prefix: "mouldrisk",
         about: "How damp the coldest spot of an outside wall is: the room's air cooled to it. \
-                From about 70 % mould can grow.",
-        example: "Bedroom wall mould risk",
+                From about 70 % mold can grow.",
+        example: "Bedroom wall mold risk",
         shelf: Shelf::Worked,
         start: r#"{"calibration_factor": 2}"#,
         fields: &[
@@ -1779,7 +1779,7 @@ pub(crate) fn HelperBuilder(
                         {check_line(checked)}
                         <button
                             type="button"
-                            class="add-one builder-create"
+                            class="add-one builder-create primary"
                             class:busy=move || busy.get()
                             class:done=move || done.get()
                             disabled=move || !matches!(checked.get(), Checked::Will(_)) || busy.get()

@@ -1270,17 +1270,17 @@ pub fn Chat(
                                 }}
                             </span>
                         </p>
-                        <span class="chat-confirm-actions">
+                        <span class="chat-confirm-actions token-sure">
                             <button type="button" class="press"
                                 on:click=move |_| {
                                     let no = no.clone();
                                     answered.update_value(|answered| answered.push(no.clone()));
                                     asked.update(|asked| asked.retain(|waiting| *waiting != no));
                                 }>
-                                "Keep it"
+                                "Cancel"
                             </button>
-                            <button type="button" class="press danger"
-                                on:click=move |_| remove(yes.clone())>
+                            <button type="button" class="danger-solid"
+                                on:click=move |event| if crate::modal::on_its_own(&event) { remove(yes.clone()) }>
                                 "Remove"
                             </button>
                         </span>
@@ -1899,14 +1899,14 @@ pub fn Section() -> impl IntoView {
                                             <span class="small">
                                                 "Remove Ollama and every model it downloaded?"
                                             </span>
-                                            <button type="button" class="danger-button"
-                                                disabled=move || busy.get()
-                                                on:click=move |_| change(Box::pin(api::assistant_uninstall()), false)>
-                                                "Uninstall"
-                                            </button>
                                             <button type="button" class="quiet-button"
                                                 on:click=move |_| removing.set(false)>
-                                                "Keep it"
+                                                "Cancel"
+                                            </button>
+                                            <button type="button" class="danger-solid"
+                                                disabled=move || busy.get()
+                                                on:click=move |event| if crate::modal::on_its_own(&event) { change(Box::pin(api::assistant_uninstall()), false) }>
+                                                "Uninstall"
                                             </button>
                                         }
                                         .into_any()

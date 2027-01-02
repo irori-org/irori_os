@@ -27,6 +27,8 @@ struct Log {
     availability: Vec<(String, Availability)>,
     devices: Vec<DeviceDescription>,
     entities: Vec<EntityDescription>,
+    /// The network map, as last drawn.
+    networks: Vec<irori_types::Network>,
 }
 
 struct World {
@@ -43,6 +45,9 @@ struct World {
 
 const FAST: Timing = Timing {
     setup: Duration::from_millis(300),
+    brief: Duration::from_millis(200),
+    resend: Duration::from_millis(100),
+    again: Duration::from_millis(100),
     poll: Duration::from_millis(300),
     set: Duration::from_millis(500),
     retry: Duration::from_millis(300),
@@ -75,6 +80,17 @@ async fn world_kept(
     anyone: bool,
     search_every: Duration,
     kept: Kept,
+) -> World {
+    world_timed(search, poll, anyone, search_every, kept, FAST).await
+}
+
+async fn world_timed(
+    search: Vec<SocketAddr>,
+    poll: Duration,
+    anyone: bool,
+    search_every: Duration,
+    kept: Kept,
+    timing: Timing,
 ) -> World {
     let (ctx, host) = irori_protocol::host::connect();
     let log = Arc::new(Mutex::new(Log::default()));
@@ -113,8 +129,10 @@ async fn world_kept(
                 | host::Op::SetActionOpen(_, _)
                 | host::Op::Ask(..)
                 | host::Op::Place(..)
-                | host::Op::SetAvailableActions(_)
-                | host::Op::SetNetworks(_) => {}
+                | host::Op::SetAvailableActions(_) => {}
+                host::Op::SetNetworks(networks) => {
+                    recorded.lock().expect("log").networks = networks;
+                }
                 host::Op::Load(key, reply) => {
                     let _ = reply.send(Ok(kept.lock().expect("kept").get(&key).cloned()));
                 }
@@ -133,7 +151,7 @@ async fn world_kept(
     let address = socket.local_addr().expect("address");
     let options = Options {
         poll,
-        timing: FAST,
+        timing,
         search_every,
         known: search.clone(),
         search,
@@ -290,6 +308,20 @@ async fn the_home_is_found_and_read_without_an_account() {
     ];
     let states = world.states(&want).await;
     assert_eq!(mode(&states[&want[0]]), Some("auto"));
+    // Each of them is on the network map, straight from Irori.
+    world
+        .until("three devices on the map", |log| {
+            log.networks.first().is_some_and(|map| {
+                map.validate().is_ok()
+                    && map.links.len() == 3
+                    && log.devices.iter().all(|device| {
+                        map.nodes
+                            .iter()
+                            .any(|n| n.device_unique_id.as_ref() == Some(&device.unique_id))
+                    })
+            })
+        })
+        .await;
     let Some(State::WaterHeater(tank)) = &states[&want[0]] else {
         panic!("a heater");
     };
@@ -510,6 +542,117 @@ async fn a_board_whose_energy_unit_isnt_read_waits_for_it() {
     board.state.lock().expect("state").unanswered.clear();
     let states = world.states(std::slice::from_ref(&grid)).await;
     assert_eq!(number(&states[&grid]), 13723.949);
+    world.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_object_that_is_asleep_doesnt_hold_back_the_others_and_is_found_when_it_wakes() {
+    let id = fake::identification(0x0B, 0x31);
+    // The sleeping one is listed first, so it is the first one asked.
+    let objects = home::solar().into_iter().chain(home::board()).collect();
+    let node = fake::start(id.clone(), objects).await;
+    node.state.lock().expect("state").asleep.insert(home::SOLAR);
+    // No second search: what wakes is found by asking it again, not by finding the node anew.
+    let world = world_every(
+        vec![node.address],
+        Duration::from_millis(200),
+        true,
+        Duration::from_secs(60),
+    )
+    .await;
+    let grid = key(&id, home::BOARD, "energy_from_grid");
+    let states = world.states(std::slice::from_ref(&grid)).await;
+    assert_eq!(number(&states[&grid]), 13723.949);
+    world
+        .until("the sleeping object said in the health", |log| {
+            matches!(log.health.last(), Some(Health::Degraded(why)) if why.contains("not responded yet"))
+        })
+        .await;
+    let names = |log: &Log| -> Vec<String> {
+        log.devices
+            .iter()
+            .map(|device| device.unique_id.as_str().to_owned())
+            .collect()
+    };
+    let board = format!("{}-{}", fake::id_hex(&id), home::BOARD);
+    let solar = format!("{}-{}", fake::id_hex(&id), home::SOLAR);
+    assert_eq!(
+        names(&world.log.lock().expect("log")),
+        std::slice::from_ref(&board)
+    );
+
+    node.state.lock().expect("state").asleep.clear();
+    let generating = key(&id, home::SOLAR, "generating");
+    let states = world.states(std::slice::from_ref(&generating)).await;
+    assert_eq!(number(&states[&generating]), 1520.0);
+    // The board isn't described a second time.
+    assert_eq!(names(&world.log.lock().expect("log")), [board, solar]);
+    world
+        .until("running", |log| log.health.last() == Some(&Health::Running))
+        .await;
+    world.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_command_doesnt_wait_for_an_object_that_is_asleep() {
+    let id = fake::identification(0x06, 0x33);
+    let objects = home::heater().into_iter().chain(home::solar()).collect();
+    let node = fake::start(id.clone(), objects).await;
+    node.state.lock().expect("state").asleep.insert(home::SOLAR);
+    // Each question to the sleeping one takes far longer than a command is given.
+    let slow = Duration::from_secs(30);
+    let timing = Timing {
+        brief: slow,
+        setup: slow,
+        ..FAST
+    };
+    let world = world_timed(
+        vec![node.address],
+        Duration::from_millis(200),
+        true,
+        Duration::from_secs(60),
+        Kept::default(),
+        timing,
+    )
+    .await;
+    let entity = key(&id, home::HEATER, "water_heater");
+    world
+        .until("the heater found", |log| !log.devices.is_empty())
+        .await;
+    for mode in ["manual_heating", "auto"] {
+        let (answer, _) = world.ask(&entity, heating(mode)).await;
+        assert_eq!(answer.await.expect("answered"), Ok(()), "{mode}");
+    }
+    assert_eq!(node.sets().len(), 2);
+
+    // It isn't forgotten for having been interrupted.
+    node.state.lock().expect("state").asleep.clear();
+    let (answer, _) = world.ask(&entity, heating("manual_heating")).await;
+    assert_eq!(answer.await.expect("answered"), Ok(()));
+    let generating = key(&id, home::SOLAR, "generating");
+    world.states(std::slice::from_ref(&generating)).await;
+    world.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_lost_question_is_sent_again() {
+    let id = fake::identification(0x06, 0x32);
+    let heater = fake::start(id.clone(), home::heater()).await;
+    heater.state.lock().expect("state").lose = 1;
+    let world = world_with(Vec::new(), Duration::from_millis(200), true).await;
+    heater.introduce(world.address).await;
+    let water = key(&id, home::HEATER, "water_temperature");
+    world.states(std::slice::from_ref(&water)).await;
+    // The same question twice, then on to the heater: nothing was started over.
+    let gets = heater.gets();
+    assert_eq!(gets[0], gets[1]);
+    assert_eq!(gets[0].0, frame::NODE_PROFILE);
+    assert_eq!(gets[2].0, home::HEATER);
+    // Without an identification number of its own, which the node has, one question is enough.
+    let maps = gets
+        .iter()
+        .filter(|(eoj, codes)| *eoj == home::HEATER && codes.contains(&frame::epc::GET_MAP));
+    assert_eq!(maps.count(), 1);
     world.shutdown().await;
 }
 

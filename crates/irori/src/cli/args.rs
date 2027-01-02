@@ -80,9 +80,10 @@ pub enum Command {
             default_missing_value = "true"
         )]
         allow_unauthenticated_lan: Option<bool>,
-        /// Serve over https, so passwords and sign-ins travel encrypted. Uses tls/cert.pem and
-        /// tls/key.pem in the data directory, and makes its own certificate the first time if
-        /// they aren't there (a browser asks about that one once). Also `[server] tls`.
+        /// Answer https only, so passwords and sign-ins always travel encrypted. Without it, the
+        /// same port answers http and https. Uses tls/cert.pem and tls/key.pem in the data
+        /// directory, and makes its own certificate the first time if they aren't there (a
+        /// browser asks about that one once). Also `[server] tls`.
         #[arg(long, env = "IRORI_TLS", num_args = 0..=1, default_missing_value = "true")]
         tls: Option<bool>,
         /// How much to log: error, warn, info, debug, or trace. `debug` shows every device and
@@ -142,6 +143,8 @@ pub enum Command {
     Audit(AuditArgs),
     /// Start this Irori again. It stays where it runs.
     Restart(OnlyRemote),
+    /// Update Irori: look for a new version, ask, install it, and wait until Irori is back.
+    Update(UpdateArgs),
     /// Flows. The extension has to be installed. Also spelled `rules`.
     #[command(alias = "rules")]
     Automations(AutomationsArgs),
@@ -342,6 +345,15 @@ pub enum EntitiesCmd {
         #[arg(long)]
         data: Option<String>,
     },
+}
+
+#[derive(Debug, Args)]
+pub struct UpdateArgs {
+    #[command(flatten)]
+    pub remote: Remote,
+    /// Only say whether there is a new version. Nothing is installed.
+    #[arg(long)]
+    pub check: bool,
 }
 
 #[derive(Debug, Args)]

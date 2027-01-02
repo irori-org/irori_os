@@ -29,7 +29,8 @@ off USB debugging when you don't need it.
 
 ## Set it up
 
-Irori needs an owner with a password, and must run with `--tls`: the app connects over https only.
+Irori needs an owner with a password. The app connects over https only. Irori answers it on the same
+port as http; one older than that must run with `--tls`.
 
 The quickest way is the QR code:
 

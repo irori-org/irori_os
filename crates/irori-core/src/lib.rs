@@ -1946,6 +1946,12 @@ impl Core {
         write(&self.0.home).release_kept(entities);
     }
 
+    /// The devices that came into the home with an entity that was already there, and that
+    /// `devices.toml` doesn't list yet (`Home::adopted`).
+    pub fn adopted_devices(&self) -> Vec<DeviceId> {
+        read(&self.0.home).adopted().iter().cloned().collect()
+    }
+
     /// Devices kept as gone, by id, as `gone.toml` says.
     pub fn gone_devices(&self) -> BTreeMap<DeviceId, irori_types::GoneDevice> {
         read(&self.0.home).settings().gone.clone()

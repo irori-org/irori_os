@@ -116,6 +116,48 @@ pub fn Modal(
     }
 }
 
+/// Whether a click stands on its own, not the second half of a double click. A question asked in
+/// place puts the button that takes something away under the pointer that has just asked for it.
+pub fn on_its_own(click: &web_sys::MouseEvent) -> bool {
+    click.detail() <= 1
+}
+
+/// A question in a window of its own, before something that is not done lightly: what will happen
+/// (`children`), Cancel, and the button that does it. Either answer closes it.
+#[component]
+pub fn Confirm(
+    title: String,
+    /// What the button that does it says.
+    yes: &'static str,
+    /// It takes something away: the button is red.
+    #[prop(optional)]
+    danger: bool,
+    #[prop(into)] on_yes: Callback<()>,
+    #[prop(into)] on_close: Callback<()>,
+    children: Children,
+) -> impl IntoView {
+    view! {
+        <Modal title=title on_close=on_close>
+            <div class="confirm">
+                {children()}
+                <div class="confirm-actions">
+                    <button type="button" on:click=move |_| on_close.run(())>"Cancel"</button>
+                    <button
+                        type="button"
+                        class=if danger { "danger-solid" } else { "primary" }
+                        on:click=move |_| {
+                            on_yes.run(());
+                            on_close.run(());
+                        }
+                    >
+                        {yes}
+                    </button>
+                </div>
+            </div>
+        </Modal>
+    }
+}
+
 /// Where the focus goes when what opened a window is gone by the time it closes (a row that
 /// was removed, a list drawn again): the page's heading, so the keyboard carries on from the
 /// top of what is being read and not from the start of the document.

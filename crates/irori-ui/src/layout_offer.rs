@@ -1,8 +1,9 @@
 //! The floors and rooms an extension proposes (`docs/specs/protocols.md` §6.9): a bridge to
 //! another home system knows how that home is divided, and the owner can bring it over in one
-//! step. Shown on the extension's "+ Add device" step, above what it found, so the rooms exist
-//! before its devices are added and each lands in its own. Draws nothing while there's nothing
-//! to bring, which is every extension that doesn't propose a layout.
+//! step. Shown on the extension's "+ Add device" step, above what it found and marked as the first
+//! thing to do there, so the rooms exist before its devices are added and each lands in its own.
+//! Draws nothing while there's nothing to bring, which is every extension that doesn't propose a
+//! layout.
 
 use irori_types::{ExtensionId, SuggestedLayout};
 use leptos::prelude::*;
@@ -55,8 +56,25 @@ fn named(layout: &SuggestedLayout) -> String {
     }
 }
 
+/// Whether `extension` proposes floors or rooms the home doesn't have.
+pub fn offered(home: &crate::api::Home, extension: &ExtensionId) -> bool {
+    home.extensions
+        .get(extension)
+        .and_then(|e| e.suggested_layout.as_ref())
+        .is_some_and(|layout| !layout.is_empty())
+}
+
+/// What the "?" beside "Recommended first" says.
+fn why_first(name: &str) -> String {
+    format!(
+        "{name} reports the room of each device. Irori can use it only when that room exists here. \
+         Devices that you add first have no room until you import the rooms."
+    )
+}
+
+/// `first`: whether there are devices to add, which are better added after this.
 #[component]
-pub fn LayoutOffer(extension: ExtensionId) -> impl IntoView {
+pub fn LayoutOffer(extension: ExtensionId, #[prop(into)] first: Signal<bool>) -> impl IntoView {
     let live = expect_context::<crate::Live>();
     let proposal = {
         let extension = extension.clone();
@@ -71,6 +89,8 @@ pub fn LayoutOffer(extension: ExtensionId) -> impl IntoView {
     };
     let busy = RwSignal::new(false);
     let trouble = RwSignal::new(None::<String>);
+    // What was imported since the window opened: the prompt itself is gone by then.
+    let imported = RwSignal::new(None::<String>);
     let accept = {
         let extension = extension.clone();
         move |shown: SuggestedLayout| {
@@ -81,30 +101,62 @@ pub fn LayoutOffer(extension: ExtensionId) -> impl IntoView {
                 match crate::api::accept_layout(&extension, &shown).await {
                     // Busy until the page has the new home, so the old prompt can't be clicked
                     // again.
-                    Ok(()) => crate::reload(live).await,
-                    Err(why) => trouble.set(Some(format!("Could not import them: {why}"))),
+                    Ok(()) => {
+                        crate::reload(live).await;
+                        let _ = imported.try_set(Some(counted(&shown)));
+                    }
+                    Err(why) => {
+                        let _ = trouble.try_set(Some(format!("Could not import them: {why}")));
+                    }
                 }
-                busy.set(false);
+                // The window may be closed by now.
+                let _ = busy.try_set(false);
             });
         }
     };
 
     move || {
         let Some((name, layout)) = proposal.get() else {
-            return ().into_any();
+            return imported
+                .get()
+                .map(|what| {
+                    view! {
+                        <p class="layout-imported muted small" role="status">
+                            {format!("Imported {what}. Devices that you add now go to their rooms.")}
+                        </p>
+                    }
+                })
+                .into_any();
         };
         let accept = accept.clone();
         let shown = layout.clone();
         view! {
-            <div class="layout-offer">
+            <div class="layout-offer" class:first=move || first.get()>
                 <div class="layout-offer-text">
+                    {
+                        let name = name.clone();
+                        move || first.get().then(|| view! {
+                            <div class="name-line layout-first">
+                                <span>"Recommended first"</span>
+                                {crate::device::about(
+                                    "Why import the rooms first".to_owned(),
+                                    why_first(name.as_str()),
+                                )}
+                            </div>
+                        })
+                    }
                     <p>
                         <strong>{format!("Import {name}'s {}", counted(&layout))}</strong>
                     </p>
                     <p class="muted small">{named(&layout)}</p>
                     <p class="muted small">
-                        "Existing rooms are not changed. Devices that it reports in one of these \
-                         rooms are placed in that room."
+                        {move || if first.get() {
+                            "Import these before you add devices, so that each device goes \
+                             directly to its room. Existing rooms are not changed."
+                        } else {
+                            "Existing rooms are not changed. Devices that it reports in one of \
+                             these rooms are placed in that room."
+                        }}
                     </p>
                     {move || trouble.get().map(|why| view! { <p class="why">{why}</p> })}
                 </div>

@@ -30,7 +30,8 @@ Home Assistant's setup changes.
   this extension's settings, also while Irori wasn't running. It keeps the ids it brought over in
   its own store for that. An entity Home Assistant lists but hasn't loaded yet stays.
 - **Proposes Home Assistant's floors and rooms**, by name, for the owner to bring over in one
-  step from the extension's page. Devices land in their rooms once those exist.
+  step under **+ Add device**, best before adding the devices. Devices land in their rooms once
+  those exist.
 - **Lists what it doesn't bring over** on the extension's page: an entity Irori couldn't take
   (a water heater whose modes Irori's don't include), with the reason, and kinds Irori doesn't
   have (Home Assistant's voice pipeline: `tts`, `stt`, `conversation`…).
@@ -74,7 +75,12 @@ By default, entities that:
   Assistant lists as devices. Naming their integration (`hassio`, `backup`, `hacs`) in
   `include_integrations` brings them over.
 
-The network map draws them too: Home Assistant between Irori and its devices, each device hanging
+Like every device, each waits under **+ Add device** until you add it. What Home Assistant has on
+no device (a calendar, a to-do list, a helper) is offered there as a device of its own, by its own
+name, and can be removed like one. Before version 0.11 these came into the home unasked: the ones
+already in your home stay, with their name and history, until you remove them.
+
+The network map draws the devices too: Home Assistant between Irori and its devices, each device hanging
 off the one Home Assistant says it's reached through (a Hue bridge, Zigbee2MQTT), over Zigbee,
 Bluetooth or the home's network when Home Assistant knows its address there. Online services it
 lists as devices (the weather, the sun) are drawn over the internet.

@@ -64,7 +64,13 @@
       /* A warning: amber, quieter than the ember a failure gets. */
       --warn: #a8560a;
       /* What went wrong, in red: apart from the ember of the buttons beside it. */
-      --bad: #b4342c;
+      --bad: #b4342c; --bad-deep: #982b24;
+      /* The ember pressed deeper, for a filled button under the pointer. */
+      --ember-deep: #ab4717;
+      /* Words on a button filled with `--bad`. */
+      --on-bad: #fff;
+      /* The arrow of a list to pick from, in `--muted`, which a picture can't read. */
+      --pick-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10' fill='none' stroke='%236b625b' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1.5 3.2 5 6.8 8.5 3.2'/%3E%3C/svg%3E");
       /* A failure, as text: the ember, deepened until it reads on the page. */
       --error: #a8431f;
       --sans: "IBM Plex Sans", "Helvetica Neue", Helvetica, Arial, sans-serif;
@@ -92,12 +98,18 @@
     @media (prefers-color-scheme: dark) {
       :root { --fg: var(--paper); --bg: var(--ink); --muted: #a89e96; --line: #3a322d;
               --card: #241e1a; --sunk: #17120f; --warn: #e8a05c; --bad: #ff8a7d;
+              --bad-deep: #ffa79d; --on-bad: #1c1714;
+              --pick-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10' fill='none' stroke='%23a89e96' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1.5 3.2 5 6.8 8.5 3.2'/%3E%3C/svg%3E");
               --error: #e07a4d; }
     }
     * { box-sizing: border-box; }
     /* Jumps within a page glide there — with motion on. */
     html { scroll-behavior: smooth; }
     html[data-motion="off"] { scroll-behavior: auto; }
+    /* A page that grows past the window (a group unrolled) gains a scrollbar, and where those
+       take room the whole page jumped aside for it. So it is always there, except on a wall
+       tablet, whose dashboards fill the screen. */
+    html:not(.kiosk) { overflow-y: scroll; }
     @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
 
     /* Motion off: when the system asks for less motion, or Settings says so. Nothing moves, and
@@ -148,6 +160,12 @@
        between the device list and a device (whose name travels between its row and the
        heading), and growing out of a Start tile into the page it opens. */
     main { view-transition-name: page; }
+    /* Except behind the welcome and the sign-in page: a part with a name is drawn over everything
+       without one, so the page would show on top of them as they arrive. They can also arrive in
+       the middle of a page change, when the names are already taken: the second rule is for that. */
+    :root:has(.welcome) :is(main, .floorplan .canvas) { view-transition-name: none; }
+    :root:has(.welcome)::view-transition-group(page),
+    :root:has(.welcome)::view-transition-group(plan) { display: none; }
     ::view-transition-group(root), ::view-transition-old(root),
     ::view-transition-new(root) { animation: none; }
     html:not([data-nav])::view-transition-group(*),
@@ -331,7 +349,9 @@
     @media (max-width: 720px) {
       .shell, .shell.folded { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
       .sidebar { position: static; height: auto; flex-direction: row; align-items: center;
-                 padding: .5rem .75rem; border-right: none; border-bottom: 1px solid var(--line); }
+                 padding: .5rem .75rem; border-right: none; border-bottom: 1px solid var(--line);
+                 /* Its links' layers stay its own: a window opens over them. */
+                 isolation: isolate; }
       .sidebar-top { margin: 0; flex: none; }
       .sidebar nav { flex: 1; min-width: 0; flex-direction: row; overflow-x: auto;
                      scrollbar-width: none; }
@@ -411,7 +431,6 @@
                    padding: .55rem .8rem; font: inherit; color: var(--fg); text-align: left;
                    background: transparent; border: none; cursor: pointer;
                    transition: background-color var(--dur-fast); }
-    .fold-toggle:active { scale: 1; }
     .fold-toggle:focus-visible { outline: 2px solid var(--ember); outline-offset: -2px; }
     .fold-title { font-weight: 500; overflow-wrap: anywhere; }
     .fold-state { color: var(--muted); font: .72rem var(--mono); letter-spacing: .04em; }
@@ -425,6 +444,15 @@
                            border-color var(--dur-fast); }
     .fold-row.open > .fold-head .chevron { rotate: 45deg; translate: 0 -.12rem; }
     .fold-toggle:hover .chevron { border-color: var(--ember); }
+    /* The same in the middle of a page, where a row of its own would be too much: the chevron
+       and a few quiet words (`quiet_fold`). */
+    .quiet-fold-toggle { display: inline-flex; align-items: center; gap: .4rem; padding: 0;
+                         font: inherit; font-size: .9rem; color: var(--muted); text-align: left;
+                         background: none; border: none; cursor: pointer; }
+    .quiet-fold-toggle:hover { color: var(--ember); }
+    .quiet-fold-toggle:focus-visible { outline: 2px solid var(--ember); outline-offset: 2px; }
+    .quiet-fold-toggle:hover .chevron { border-color: var(--ember); }
+    .quiet-fold.open > .quiet-fold-toggle .chevron { rotate: 45deg; translate: 0 -.12rem; }
 
     /* The Devices and Entities lists (devices/tables.rs): groups that fold, and compact rows on
        one grid so every group's columns line up. A row sits further in than its group's name:
@@ -433,6 +461,9 @@
     .list-bar-label { color: var(--muted); font: .65rem var(--mono); letter-spacing: .08em;
                       text-transform: uppercase; }
     .list-bar .switcher button { padding: .25rem .65rem; font-size: .8rem; }
+    .list-bar .fold-all { margin-left: auto; white-space: nowrap; }
+    /* On a phone the choices need the whole line, so the button goes below them. */
+    @media (max-width: 40rem) { .list-bar:has(> .fold-all:not([hidden])) { flex-wrap: wrap; } }
     .table-scroll { overflow-x: auto; margin-bottom: 1.5rem; border: 1px solid var(--line);
                     border-radius: .5rem; background: var(--card); }
     .grouped .fold-head { background: var(--sunk); }
@@ -563,24 +594,47 @@
       gap: .6rem; max-width: 32rem; }
     .action-form .settings-field input[type="text"] { font-family: var(--mono); }
     .action-form .action-settings { display: flex; flex-direction: column; gap: .6rem; }
-    .action-form > .add { align-self: flex-start; }
+    .action-form > .primary { align-self: flex-start; }
     .action-form p { margin: 0; }
     .action-scan { display: flex; flex-direction: column; align-items: flex-start; gap: .6rem; }
     .action-scan .qr { width: min(15rem, 100%); height: auto; border-radius: .4rem; }
     /* In the settings window: signing in comes before the settings themselves. */
-    .settings-account .action-form > .add { background: var(--ember); border-color: var(--ember);
-      color: var(--card); }
-    .settings-account .action-form > .add:hover { background: #ab4717; border-color: #ab4717; }
     .settings-account { padding-bottom: .9rem; margin-bottom: .9rem;
       border-bottom: 1px solid var(--line); }
     .name { font-weight: 500; }
     .state { color: var(--muted); font: .7rem var(--mono); letter-spacing: .08em;
              text-transform: uppercase; }
     .state.ok { color: var(--ember); }
+    /* Buttons that do the same job look the same on every page (docs/motion_design.md):
+
+       primary       what a form or window is for. One each, filled, and last in its row.
+       danger        takes something away, and asks first: quiet until it is pointed at.
+       danger-solid  the answer that takes it away.
+       adder         adds one more of something: a plus and what it adds.
+
+       A row's other buttons, Cancel among them, are its container's own. */
+    button.primary, button.danger-solid {
+        padding: .4rem .85rem; font: inherit; font-size: .85rem; font-weight: 500;
+        border: 1px solid; border-radius: .4rem; cursor: pointer; }
+    button.primary { color: #fff; background: var(--ember); border-color: var(--ember); }
+    button.primary:hover:not(:disabled) { background: var(--ember-deep); border-color: var(--ember-deep); }
+    button.danger-solid { color: var(--on-bad); background: var(--bad); border-color: var(--bad); }
+    button.danger-solid:hover:not(:disabled) { background: var(--bad-deep); border-color: var(--bad-deep); }
     button.danger { padding: .4rem .75rem; font: inherit; font-size: .9rem;
-                    color: var(--ember); background: var(--card); border: 1px solid var(--line);
+                    color: var(--muted); background: var(--card); border: 1px solid var(--line);
                     border-radius: .4rem; cursor: pointer; }
-    button.danger:hover { border-color: var(--ember); }
+    button.danger.danger:hover:not(:disabled) { color: var(--bad); border-color: var(--bad); }
+    button.adder { display: inline-flex; align-items: center; gap: .4rem; padding: .35rem .7rem;
+                   font: inherit; font-size: .85rem; white-space: nowrap; color: var(--muted);
+                   background: var(--card); border: 1px solid var(--line); border-radius: .4rem;
+                   cursor: pointer; }
+    button.adder:hover:not(:disabled), button.adder[aria-expanded="true"] {
+        color: var(--ember); border-color: var(--ember); }
+    .adder .plus { color: var(--ember); font-weight: 600;
+                   transition: rotate var(--dur-base) var(--ease-spring); }
+    .adder[aria-expanded="true"] .plus { rotate: 45deg; }
+    .page-head > .adder { margin-left: auto; }
+    .backup-block > .adder { align-self: flex-start; justify-self: start; }
     button:disabled { opacity: .55; cursor: default; }
 
     /* Every button eases into its hover colours rather than snapping, and gives a little under
@@ -592,6 +646,8 @@
                     border-color var(--dur-fast), box-shadow var(--dur-base) var(--ease-out),
                     transform var(--dur-fast) var(--ease-out), opacity var(--dur-fast); }
     :where(button:not(.toggle, .marker, :disabled), a.quiet-button):active { transform: scale(.97); }
+    /* Not a row as wide as the page: shrunk, its words at the left edge jump to the right. */
+    .fold-toggle:active, .meter-head:active, .happened-line:active { transform: none; }
 
     /* Extensions page: search, quick filters, and a grid of cards. */
     .ext-controls { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center;
@@ -639,7 +695,6 @@
     .ext-others > p { max-width: 44rem; margin: .3rem 0 1rem; }
     .ext-author { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .ext-asks ul { margin: .3rem 0; padding-left: 1.2rem; overflow-wrap: anywhere; }
-    .modal .ext-origin + .ext-actions { margin-top: 1rem; }
     .ext-actions { display: flex; gap: .5rem; margin-top: auto; padding-top: .3rem; }
     .ext-actions .add, .ext-actions .danger { flex: 1 1 auto; width: auto; margin-left: 0; }
 
@@ -713,14 +768,14 @@
     .settings-group-body { display: flex; flex-direction: column; gap: .6rem;
                            padding: .15rem .75rem .75rem; }
     .settings-form-actions { display: flex; gap: .5rem; justify-content: flex-end; }
-    .settings-form-actions button { padding: .35rem .7rem; font: inherit; font-size: .85rem;
-                                    color: var(--fg); background: var(--card);
-                                    border: 1px solid var(--line); border-radius: .4rem;
-                                    cursor: pointer; }
-    .settings-form-actions button:hover { border-color: var(--ember); color: var(--ember); }
-    .settings-form-actions .add { background: var(--ember); border-color: var(--ember);
-                                  color: var(--card); }
-    .settings-form-actions .add:hover { background: #ab4717; border-color: #ab4717; }
+    :is(.settings-form-actions, .confirm-actions, .plan-source-actions, .name-editor-actions)
+        button:not(.primary, .danger-solid) {
+        padding: .4rem .85rem; font: inherit; font-size: .85rem; color: var(--fg);
+        background: var(--card); border: 1px solid var(--line); border-radius: .4rem;
+        cursor: pointer; }
+    :is(.settings-form-actions, .confirm-actions, .plan-source-actions, .name-editor-actions)
+        button:not(.primary, .danger-solid):hover:not(:disabled) {
+        border-color: var(--ember); color: var(--ember); }
 
     .filter { width: 100%; margin-bottom: 1.5rem; padding: .5rem .7rem; font: inherit;
               color: var(--fg); background: var(--card); border: 1px solid var(--line);
@@ -840,9 +895,10 @@
                max-width: 100%; }
     /* A device's own list of choices (a vacuum's fan speeds), drawn like its buttons. */
     select.select-control {
-        padding: .25rem .5rem; font: inherit; font-size: .8rem; color: var(--muted);
-        background: var(--card); border: 1px solid var(--line); border-radius: .4rem;
-        cursor: pointer; }
+        appearance: none; -webkit-appearance: none;
+        padding: .25rem 1.5rem .25rem .5rem; font: inherit; font-size: .8rem; color: var(--muted);
+        background: var(--card) var(--pick-arrow) right .5rem center / .6rem no-repeat;
+        border: 1px solid var(--line); border-radius: .4rem; cursor: pointer; }
     select.select-control:disabled { opacity: .5; cursor: default; }
     .choices button, button.press, a.press, label.press {
         padding: .25rem .65rem; font: inherit; font-size: .8rem; color: var(--muted);
@@ -931,7 +987,7 @@
     .cast-row button { padding: .35rem .7rem; font: inherit; font-size: .85rem;
                        color: var(--card); background: var(--ember);
                        border: 1px solid var(--ember); border-radius: .4rem; cursor: pointer; }
-    .cast-row button:hover:not(:disabled) { background: #ab4717; border-color: #ab4717; }
+    .cast-row button:hover:not(:disabled) { background: var(--ember-deep); border-color: var(--ember-deep); }
     .cast-row button:disabled { cursor: progress; opacity: .5; }
     /* A lock's padlock: the shackle lifts when it's unlocked and drops when it locks, works
        up and down while the bolt is moving, and shakes once when it jams. */
@@ -1174,7 +1230,7 @@
     .turn-button:hover { border-color: var(--muted); }
     .turn-button:active { background: var(--line); }
     .turn-middle { border-radius: 50%; margin: .9rem; background: var(--line); }
-    .turn-presets select { font: inherit; margin-left: .25rem; }
+    .turn-presets select { margin-left: .25rem; }
     .live-seg[aria-pressed="true"] { color: var(--fg); background: var(--card);
                                      box-shadow: 0 0 0 1px var(--line); }
     @keyframes frame-in { from { opacity: .7; } }
@@ -1269,9 +1325,7 @@
                   text-transform: uppercase; }
     .room-card h3 { margin: 0 0 .4rem; font-size: .95rem; font-weight: 500; }
     /* A device's settings and diagnostics, after what it's for. */
-    .entity-group { margin: 1.1rem 0 .3rem; font-size: .8rem; font-weight: 500; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
-    .entity-fold > summary.entity-group { cursor: pointer; width: fit-content; }
-    .entity-fold > summary.entity-group::marker { color: var(--muted); }
+    .entity-group, .quiet-fold-toggle.entity-group { margin: 1.1rem 0 .3rem; font-size: .8rem; font-weight: 500; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
     .room-card ul { margin: 0; padding: 0; list-style: none; font-size: .875rem; }
     .room-card li { padding: .1rem 0; overflow-wrap: anywhere; }
     .room-card a { color: inherit; text-decoration: none; }
@@ -1289,13 +1343,12 @@
                          color: var(--fg); background: var(--bg); border: 1px solid var(--line);
                          border-radius: .4rem; }
     .inline-form input:focus { outline: 2px solid var(--ember); outline-offset: -1px; }
-    .inline-form button, .room-actions button:not(.toggle) {
-        padding: .35rem .7rem; font: inherit; font-size: .85rem; color: var(--fg);
+    .inline-form button:not(.primary), .room-actions button:not(.toggle) {
+        padding: .4rem .85rem; font: inherit; font-size: .85rem; color: var(--fg);
         background: var(--card); border: 1px solid var(--line); border-radius: .4rem;
         cursor: pointer; }
-    .inline-form button:hover, .room-actions button:not(.toggle):hover {
+    .inline-form button:not(.primary):hover, .room-actions button:not(.toggle):hover {
         border-color: var(--ember); color: var(--ember); }
-    .room-actions .danger:hover { border-color: #b4342c; color: #b4342c; }
     /* The Helpers tab: which kind each one is, and the form that makes one. */
     .helper-kind { font: .7rem var(--mono); letter-spacing: .06em; text-transform: uppercase;
                    color: var(--muted); border: 1px solid var(--line); border-radius: 999px;
@@ -1309,7 +1362,7 @@
     .protocol-icon.glyph .icon { width: 1.05rem; height: 1.05rem; }
 
     /* A helper's remove: a bin whose lid lifts as it's pointed at; pressed, it asks in the row,
-       the question folding out beside it, and folding back on Keep. */
+       the question folding out beside it, and folding back on Cancel. */
     .helper-tools { display: inline-flex; align-items: center; gap: .4rem; overflow: visible; }
     .icon-button.trash .trash-lid { transform-box: fill-box; transform-origin: 85% 100%;
         transition: rotate var(--dur-base) var(--ease-spring), translate var(--dur-base) var(--ease-spring); }
@@ -1323,10 +1376,7 @@
                   transition: max-width var(--dur-layout) var(--ease-emphasized),
                               opacity var(--dur-base) var(--ease-out); }
     .helper-tools.asking .remove-ask { max-width: 26rem; opacity: 1; }
-    .small-button { padding: .25rem .6rem; font: inherit; font-size: .8rem; border-radius: .4rem;
-                    cursor: pointer; }
-    .remove-ask .danger { color: var(--error); border: 1px solid var(--error); background: var(--card); }
-    .remove-ask .danger:hover { color: #fff; background: var(--error); }
+    .remove-ask button { padding: .25rem .6rem; font-size: .8rem; }
     /* The pencil leans as it's pointed at, as if about to write. */
     .icon-button.pencil .icon { transition: rotate var(--dur-base) var(--ease-spring); }
     .icon-button.pencil:hover .icon { rotate: -14deg; }
@@ -1561,15 +1611,15 @@
     .pick { display: flex; align-items: center; align-self: center; }
     .pick input, .pick-all input { width: 1rem; height: 1rem; margin: 0;
                                    accent-color: var(--ember); cursor: pointer; }
-    .page-head > button { padding: .35rem .7rem; font: inherit; font-size: .85rem;
+    .page-head > button:not(.adder) { padding: .35rem .7rem; font: inherit; font-size: .85rem;
                           color: var(--muted); background: transparent;
                           border: 1px solid var(--line); border-radius: .4rem; cursor: pointer; }
-    .page-head > button:hover { border-color: var(--ember); color: var(--ember); }
+    .page-head > button:not(.adder):hover { border-color: var(--ember); color: var(--ember); }
     .page-actions { margin-left: auto; display: flex; gap: .5rem; align-items: center; }
-    .page-actions button { padding: .35rem .7rem; font: inherit; font-size: .85rem;
+    .page-actions button:not(.adder) { padding: .35rem .7rem; font: inherit; font-size: .85rem;
                            color: var(--muted); background: transparent;
                            border: 1px solid var(--line); border-radius: .4rem; cursor: pointer; }
-    .page-actions button:hover { border-color: var(--ember); color: var(--ember); }
+    .page-actions button:not(.adder):hover { border-color: var(--ember); color: var(--ember); }
 
     /* A name that goes somewhere, in the colour of the text around it. Ember is the hover,
        the way the device table does it, rather than a link that is ember all the time. */
@@ -1619,11 +1669,11 @@
                           border-color var(--dur-fast), background-color var(--dur-fast); }
     .unroll[data-y0] { transition: none; }
     .unroll:focus-visible { outline: 2px solid var(--ember); outline-offset: 1px; }
-    .unroll-mark { width: .45rem; height: .45rem; margin: -.15rem .1rem 0;
+    .unroll-mark { flex: none; width: .45rem; height: .45rem; margin: 0 .15rem 0 .1rem;
                    border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted);
-                   rotate: 45deg; transition: rotate var(--dur-base) var(--ease-spring),
-                                              margin var(--dur-base) var(--ease-out); }
-    .unroll.open .unroll-mark { rotate: 225deg; margin-top: .25rem; }
+                   rotate: -45deg; transition: rotate var(--dur-base) var(--ease-spring),
+                                               translate var(--dur-base) var(--ease-out); }
+    .unroll.open .unroll-mark { rotate: 45deg; translate: 0 -.1rem; }
     .unroll:hover .unroll-mark { border-color: var(--ember); }
     /* A light's sliders take their own line: the chevron stays up by the switch. */
     .entity .light-controls { order: 2; }
@@ -1708,6 +1758,15 @@
                     transition: opacity var(--dur-base) var(--ease-out),
                                 translate var(--dur-layout) var(--ease-out); }
     .drawer.open .drawer-inner { opacity: 1; translate: 0 0; }
+    /* A group of a list: its rows slide out from under the heading, and back under it. They keep
+       their full height and are held to the bottom of the drawer, which does the clipping, so
+       they move exactly as far as its edge does. The slide itself is `slide` in fold.rs. */
+    .grouped .fold-row > .drawer {
+        grid-template-rows: minmax(0, 0fr); align-content: end; overflow: hidden;
+        transition: none; }
+    .grouped .fold-row > .drawer.open { grid-template-rows: minmax(0, 1fr); }
+    .grouped .fold-row > .drawer > .drawer-inner {
+        align-self: end; height: max-content; opacity: 1; translate: none; transition: none; }
     .history-head { display: flex; justify-content: flex-end; padding: .5rem .75rem 0; }
     .history-head .switcher button { padding: .2rem .6rem; font-size: .75rem; }
     /* A new range, or the chart against the table, arrives from the side its choice sits on.
@@ -1882,19 +1941,15 @@
                                text-transform: uppercase; }
     .about-form input, .about-form textarea { padding: .45rem .6rem; resize: vertical; }
     /* A choice list drawn like the fields around it, with its own arrow in place of the browser's. */
-    .about-form select {
+    .about-form select, select.field-select {
         appearance: none; -webkit-appearance: none; width: 100%; min-width: 0;
         padding: .45rem 2rem .45rem .6rem; font: inherit; font-size: .9rem; color: var(--fg);
-        background: var(--bg)
-            linear-gradient(45deg, transparent 50%, var(--muted) 50%)
-            right .95rem center / .3rem .3rem no-repeat;
-        background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%),
-                          linear-gradient(135deg, var(--muted) 50%, transparent 50%);
-        background-position: right 1.1rem center, right .8rem center;
+        background: var(--bg) var(--pick-arrow) right .7rem center / .7rem no-repeat;
         border: 1px solid var(--line); border-radius: .4rem; cursor: pointer;
         transition: border-color var(--dur-fast); }
-    .about-form select:hover { border-color: color-mix(in srgb, var(--muted) 60%, var(--line)); }
-    .about-form select:focus-visible { outline: 2px solid var(--ember); outline-offset: 2px; }
+    .about-form select:hover, select.field-select:hover { border-color: color-mix(in srgb, var(--muted) 60%, var(--line)); }
+    select.field-select { width: auto; }
+    .about-form select:focus-visible, select.field-select:focus-visible { outline: 2px solid var(--ember); outline-offset: 2px; }
 
     /* Found, and waiting for a person: a key to paste, a code to enter. */
     .waiting { border-color: var(--ember); }
@@ -1970,21 +2025,15 @@
     .setup-step-body .settings-intro { margin-top: .5rem; }
     .setup-step-do .waiting-copy, .setup-step-do .action-form { width: 100%; }
     .setup-step-do .action-form { display: flex; flex-direction: column; gap: .7rem; }
-    .setup-step-do form.action-form > button.add { align-self: flex-start; margin-left: 0; }
     .setup-by-hand { margin-top: .75rem; }
-    .setup-by-hand summary { cursor: pointer; width: fit-content; font-size: .9rem; color: var(--muted); }
-    .setup-by-hand[open] summary { margin-bottom: .5rem; }
+    .setup-by-hand .drawer-inner > * { margin-top: .5rem; }
     .setup-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
     .setup-buttons > :is(.press, .quiet-button) { margin: 0; padding: .45rem .75rem; font-size: .9rem;
       line-height: 1.4; }
     .setup-step-body .settings-form { margin-top: .5rem; }
     .setup-step-body > .why { margin: .4rem 0 .6rem; }
     .setup-wait { display: flex; align-items: center; gap: .6rem; margin: .5rem 0 0; }
-    button.press.setup-finish, .setup-step-do .action-form > .add { align-self: flex-start;
-      padding: .45rem .9rem; font: inherit; font-size: .9rem; border: 1px solid var(--ember);
-      border-radius: .4rem; background: var(--ember); color: var(--card); cursor: pointer; }
-    button.press.setup-finish:hover:not(:disabled), .setup-step-do .action-form > .add:hover {
-      background: #ab4717; border-color: #ab4717; color: var(--card); }
+    button.setup-finish { align-self: flex-start; }
     .setup-found { display: flex; flex-direction: column; align-items: flex-start; gap: .7rem;
       padding: .9rem 0 0; border-top: 1px solid var(--line); }
     .setup-found h3, .setup-found p { margin: 0; }
@@ -1998,16 +2047,7 @@
              border-radius: .4rem; font-size: .9rem; }
     .extensions li a.small { font-size: .8rem; }
 
-    .danger-button { padding: .4rem .75rem; font: inherit; font-size: .9rem; color: #b4342c;
-                     background: transparent; border: 1px solid var(--line); border-radius: .4rem;
-                     cursor: pointer; }
-    .danger-button:hover { border-color: #b4342c; }
-    details.ignored { margin-top: 1.5rem; }
     .inline-form input.level { width: 5rem; }
-    .inline-form .add.solid { background: var(--ember); border-color: var(--ember);
-        color: var(--card); }
-    .inline-form .add.solid:hover { background: #ab4717; border-color: #ab4717; color: var(--card); }
-    details.ignored summary { cursor: pointer; font-weight: 500; }
     /* Devices their extension said were gone, kept until they come back (config.md §3.2). */
     .gone { margin-top: 1.5rem; }
     .gone h4 { margin: 0 0 .3rem; font-size: .7rem; font-family: var(--mono); font-weight: 400;
@@ -2128,7 +2168,6 @@
                   background: transparent; border: none; cursor: pointer;
                   transition: background-color var(--dur-fast); }
     .meter-head:hover, .meter.open .meter-head { background: var(--sunk); }
-    .meter-head:active { scale: 1; }
     .meter-head:focus-visible { outline: 2px solid var(--ember); outline-offset: -2px; }
     .meter-icon { color: var(--muted); }
     .meter-icon .icon { width: 1.15rem; height: 1.15rem; }
@@ -2145,7 +2184,7 @@
        other: 73% must not come out longer than 77%. */
     .meter-words { color: var(--muted); font: .72rem var(--mono); white-space: nowrap;
                    overflow: hidden; text-overflow: ellipsis; text-align: right; }
-    .meter.open .unroll-mark { rotate: 225deg; margin-top: .25rem; }
+    .meter.open .unroll-mark { rotate: 45deg; translate: 0 -.1rem; }
     .meter-more { display: grid; gap: .75rem; padding: .75rem .8rem .9rem 2.7rem; }
     .volumes { display: grid; gap: .45rem; margin: 0; padding: 0; list-style: none; }
     .volumes li { display: grid; align-items: center; gap: .75rem; font: .8rem var(--mono);
@@ -2210,21 +2249,11 @@
     .chip-device .grip { width: 1.1rem; height: 1.1rem; cursor: inherit; background: none; }
     .unassigned { padding: .55rem .8rem .65rem; border: 1px solid var(--line); border-radius: .5rem; }
     /* The composer: a quiet call that opens, where the new thing will appear, into a field. */
-    .namer-call { display: inline-flex; align-items: center; gap: .4rem;
-                     padding: .3rem .65rem .3rem .45rem; font: inherit; font-size: .85rem;
-                     color: var(--muted); background: transparent; cursor: pointer;
-                     border: 1px dashed var(--line); border-radius: .4rem;
-                     transition: color var(--dur-fast), border-color var(--dur-fast); }
-    .namer-call:hover, .namer.open .namer-call { color: var(--ember);
-                                                          border-color: var(--ember); }
-    .namer-plus { transition: rotate var(--dur-base) var(--ease-spring); }
-    .namer.open .namer-plus { rotate: 45deg; }
-    .namer-plus .icon { width: .9rem; height: .9rem; }
     .namer-form { padding: .5rem 0 .15rem; }
     .namer-form input[type="text"] { flex: 1 1 10rem; min-width: 0; }
     .namer .why { margin: .2rem 0 0; }
     .areas > .namer { padding: 0 .8rem; }
-    .areas > .namer:has(.namer-call) { padding: .5rem .8rem; border-top: 1px solid var(--line); }
+    .areas > .namer:has(.adder) { padding: .5rem .8rem; border-top: 1px solid var(--line); }
     .stepper { display: inline-flex; align-items: center; border: 1px solid var(--line);
                border-radius: .4rem; overflow: hidden; background: var(--card); }
     .inline-form .stepper button { padding: .3rem .65rem; border: none; border-radius: 0; }
@@ -2239,13 +2268,13 @@
                                background-color var(--dur-fast), padding var(--dur-base) var(--ease-out); }
     .icon-button:hover { color: var(--fg); border-color: var(--line); }
     .icon-button .icon { width: .95rem; height: .95rem; }
-    .icon-button.delete:hover { color: #b4342c; border-color: #b4342c; }
+    .icon-button.delete:hover { color: var(--bad); border-color: var(--bad); }
     .asking-words { max-width: 0; overflow: hidden; opacity: 0; font-size: .8rem;
                     white-space: nowrap;
                     transition: max-width var(--dur-base) var(--ease-out),
                                 opacity var(--dur-base), margin var(--dur-base) var(--ease-out); }
-    .icon-button.delete.asking { padding: 0 .55rem; color: #fff; background: #b4342c;
-                                 border-color: #b4342c; }
+    .icon-button.delete.asking { padding: 0 .55rem; color: var(--on-bad); background: var(--bad);
+                                 border-color: var(--bad); }
     .icon-button.asking .asking-words { max-width: 5rem; margin-left: .35rem; opacity: 1; }
     html[data-nav="place"] .floor .fold-row.open .area,
     html[data-nav="place"] .floor .fold-row.open .chip-device,
@@ -2274,7 +2303,6 @@
     .dashboard-draft { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap;
                        margin: 0 1.5rem .9rem; }
     .dashboard-draft > span { margin-right: auto; }
-    .dashboard-draft .add { margin-left: 0; }
     main.full > .banner, main:has(> .studio) > .banner { margin: 0 1.5rem .9rem; }
     html.kiosk .dashboard-head, html.kiosk .dashboard-draft { display: none; }
     /* A dashboard and its chat (`DashboardPage`). A dashboard with nothing in it yet has only
@@ -2294,8 +2322,6 @@
     .studio.centered .chat-head { display: none; }
     .studio.centered .studio-chat { width: min(44rem, 100%); gap: 1.25rem;
         animation: studio-rise var(--dur-expressive, .6s) cubic-bezier(.2, .8, .2, 1) both; }
-    .create-dashboard { display: inline-flex; align-items: center; gap: .45rem; }
-    .create-dashboard svg { width: 1rem; height: 1rem; flex: none; }
     .studio-intro { display: flex; align-items: center; gap: .6rem; }
     .studio-tools { display: flex; align-items: center; gap: .5rem; }
     .studio-tools h1 { margin: 0 auto 0 0; font-size: 1rem; overflow: hidden; text-overflow: ellipsis;
@@ -2744,12 +2770,12 @@
                             padding: 1rem 1.25rem; pointer-events: none; }
     .floorplan .plan-head h1 { font-size: 1.15rem; text-shadow: 0 1px 3px var(--bg); }
     .floorplan .plan-actions { display: flex; gap: .5rem; pointer-events: auto; }
-    .floorplan .plan-actions button { padding: .35rem .8rem; font: inherit; font-size: .85rem;
+    .floorplan .plan-actions button:not(.primary) { padding: .4rem .85rem; font: inherit; font-size: .85rem;
                                       color: var(--fg); background: var(--card);
                                       border: 1px solid var(--line); border-radius: .4rem;
                                       cursor: pointer; }
-    .floorplan .plan-actions button:hover { border-color: var(--ember); color: var(--ember); }
-    .floorplan .plan-actions button.step { display: grid; place-items: center; padding: .3rem .45rem; }
+    .floorplan .plan-actions button:not(.primary):hover { border-color: var(--ember); color: var(--ember); }
+    .floorplan .plan-actions button.step:not(.primary) { display: grid; place-items: center; padding: .3rem .45rem; }
     .floorplan .plan-actions button.step svg { width: 1.1rem; height: 1.1rem; display: block; }
     .floorplan .plan-actions button.step + button:not(.step) { margin-left: .4rem; }
     /* The plan as text. The window is the shell's; the box is the plan's. */
@@ -2784,18 +2810,8 @@
     }
     .plan-source .why { color: var(--ember); font: .8rem var(--mono); overflow-wrap: anywhere; }
     .plan-source-actions { display: flex; justify-content: flex-end; gap: .5rem; }
-    .plan-source-actions button { padding: .35rem .8rem; font: inherit; font-size: .85rem;
-                                  color: var(--fg); background: var(--card); cursor: pointer;
-                                  border: 1px solid var(--line); border-radius: .4rem; }
-    .plan-source-actions button:hover { border-color: var(--ember); color: var(--ember); }
-    .plan-source-actions button.solid { background: var(--ember); border-color: var(--ember);
-                                        color: var(--card); }
-    .floorplan .plan-actions button:disabled { opacity: .4; cursor: default;
+    .floorplan .plan-actions button:not(.primary):disabled { opacity: .4; cursor: default;
                                                border-color: var(--line); color: var(--fg); }
-    .floorplan .plan-actions button.solid { background: var(--ember); border-color: var(--ember);
-                                            color: var(--card); }
-    .floorplan .plan-actions button.solid:hover { background: #ab4717; border-color: #ab4717;
-                                                  color: var(--card); }
 
     .floorplan .toolbar { position: absolute; top: 4rem; left: 1.25rem; z-index: 2;
                           display: flex; flex-direction: column; gap: .25rem; padding: .3rem;
@@ -2855,13 +2871,7 @@
     .floorplan .empty-plan p { margin: 0; }
     .floorplan .empty-title { color: var(--muted); font-size: .95rem; font-weight: 500; }
     .floorplan .empty-lede { color: var(--muted); font-size: .82rem; opacity: .8; }
-    .floorplan .empty-plan button { margin: .35rem 0 .15rem; padding: .4rem .8rem; font: inherit;
-                                    font-size: .85rem; pointer-events: auto; cursor: pointer;
-                                    color: var(--fg); background: var(--card);
-                                    border: 1px solid var(--line); border-radius: .4rem; }
-    .floorplan .empty-plan button.solid { background: var(--ember); border-color: var(--ember);
-                                          color: var(--card); }
-    .floorplan .empty-plan button.solid:hover { background: #ab4717; border-color: #ab4717; }
+    .floorplan .empty-plan button { margin: .35rem 0 .15rem; pointer-events: auto; }
     .floorplan .watermark { width: min(32rem, 100%); height: auto; margin-bottom: .6rem; }
     .floorplan .watermark .wm-wall { stroke: var(--fg); opacity: .16; }
     .floorplan .watermark .wm-glass { stroke: var(--fg); stroke-width: 2.5; opacity: .16; }
@@ -3034,20 +3044,19 @@
                                min-width: 9rem; overflow-y: auto; padding: .3rem;
                                background: var(--card); border: 1px solid var(--line);
                                border-radius: .5rem; box-shadow: 0 1px 4px rgb(0 0 0 / .1); }
-    .floorplan .floor-picker button { display: grid; gap: .1rem; min-width: 7rem;
+    .floorplan .floor-picker button:not(.adder, .primary) { display: grid; gap: .1rem; min-width: 7rem;
                                       padding: .35rem .55rem; font: inherit; text-align: left;
                                       color: var(--fg); background: transparent;
                                       border: 1px solid transparent; border-radius: .35rem;
                                       cursor: pointer; }
-    .floorplan .floor-picker button:hover { background: var(--sunk); }
+    .floorplan .floor-picker button:not(.adder, .primary):hover { background: var(--sunk); }
     .floorplan .floor-picker button.chosen { color: var(--card); background: var(--ember);
                                              border-color: var(--ember); }
     .floorplan .floor-name { font-size: .85rem; }
     .floorplan .floor-level { font: .6rem var(--mono); letter-spacing: .08em;
                               text-transform: uppercase; color: var(--muted); }
     .floorplan .floor-picker button.chosen .floor-level { color: var(--card); opacity: .8; }
-    .floorplan .add-another { color: var(--muted); font-size: .8rem; }
-    .floorplan .add-another:hover { color: var(--ember); }
+    .floorplan .floor-picker .adder { justify-content: center; margin-top: .2rem; }
     .floorplan .add-floor { display: grid; gap: .35rem; padding: .35rem .2rem .2rem;
                             border-top: 1px solid var(--line); margin-top: .2rem; }
     .floorplan .add-floor input { width: 100%; padding: .3rem .45rem; font: inherit;
@@ -3059,12 +3068,9 @@
                                    letter-spacing: .08em; text-transform: uppercase; }
     .floorplan .add-floor .level input { width: 3.5rem; font-family: var(--mono); }
     .floorplan .add-floor-actions { display: flex; gap: .3rem; justify-content: flex-end; }
-    .floorplan .add-floor-actions button { min-width: 0; padding: .25rem .6rem; font-size: .8rem;
-                                           border-color: var(--line); }
-    .floorplan .add-floor-actions button.solid { background: var(--ember);
-                                                 border-color: var(--ember); color: var(--card); }
-    .floorplan .add-floor-actions button.solid:hover { background: #ab4717;
-                                                       border-color: #ab4717; }
+    .floorplan .floor-picker .add-floor-actions button { min-width: 0; padding: .25rem .6rem;
+                                                         font-size: .8rem; }
+    .floorplan .floor-picker .add-floor-actions button:not(.primary) { border-color: var(--line); }
 
     .floorplan .inspector .name { font-size: .9rem; overflow-wrap: anywhere; }
 
@@ -3109,11 +3115,11 @@
     :is(.floorplan, .network-map) .zoom-wheel:focus-visible { outline: 2px solid var(--ember); outline-offset: 2px; }
     :is(.floorplan, .network-map) .zoom-wheel.turning { cursor: grabbing;
                                      transition: opacity var(--dur-base) var(--ease-out); }
-    .floorplan .zoom button { min-width: 2rem; padding: .25rem .5rem; font: inherit;
+    :is(.floorplan .zoom, .network-map .zoom, .map-zoom) button { min-width: 2rem; padding: .25rem .5rem; font: inherit;
                               font-size: .85rem; color: var(--fg); background: var(--card);
                               border: 1px solid var(--line); border-radius: .4rem;
                               cursor: pointer; }
-    .floorplan .zoom button:hover { border-color: var(--ember); color: var(--ember); }
+    :is(.floorplan .zoom, .network-map .zoom, .map-zoom) button:hover { border-color: var(--ember); color: var(--ember); }
     .floorplan .hint { margin: 0; flex: 1 1 16rem; min-width: 0; color: var(--muted);
                        font-size: .8rem; text-shadow: 0 1px 3px var(--bg); }
     .floorplan .hint:empty { display: none; }
@@ -3387,12 +3393,6 @@
     /* Asking before something that can't be taken back. */
     .confirm p { margin: 0 0 .6rem; }
     .confirm-actions { display: flex; justify-content: flex-end; gap: .5rem; margin-top: 1rem; }
-    .confirm-actions button { padding: .45rem .9rem; font: inherit; font-size: .9rem;
-                              color: var(--fg); background: var(--card);
-                              border: 1px solid var(--line); border-radius: .4rem; cursor: pointer; }
-    .confirm-actions button:hover { border-color: var(--muted); }
-    .confirm-actions .danger-solid { color: #fff; background: #b4342c; border-color: #b4342c; }
-    .confirm-actions .danger-solid:hover { background: #982b24; border-color: #982b24; }
     /* In a window of its own, the form needs no rule dividing it off from a card above it. */
     .modal .settings-form { margin-top: 0; padding-top: 0; border-top: none; }
     .modal .add-device { margin: 0; }
@@ -3447,8 +3447,7 @@
                    color: #fff; background: var(--ember); border-radius: 1rem; }
     .found-count.quiet { color: var(--muted); background: var(--sunk); }
     h4 .found-count { margin-left: .45rem; vertical-align: .1em; }
-    .add .count-badge { margin-left: .45rem; vertical-align: .05em;
-                        animation: pop var(--dur-expressive) var(--ease-bounce) backwards; }
+    .adder .count-badge { animation: pop var(--dur-expressive) var(--ease-bounce) backwards; }
 
     /* Step two: one extension. Its heading is the card that was picked, grown. */
     .add-step-head { display: flex; align-items: center; gap: .6rem; margin-bottom: .6rem;
@@ -3466,11 +3465,7 @@
     .found-actions { margin-left: auto; display: flex; gap: .5rem; }
     .pick-all { display: inline-flex; align-items: center; gap: .4rem; font-size: .8rem;
                 color: var(--muted); cursor: pointer; white-space: nowrap; }
-    button.primary { padding: .4rem .85rem; font: inherit; font-size: .85rem; font-weight: 500;
-                     color: #fff; background: var(--ember); border: 1px solid var(--ember);
-                     border-radius: .4rem; cursor: pointer;
-                     animation: rise var(--dur-fast) var(--ease-out) backwards; }
-    button.primary:hover { background: #ab4717; border-color: #ab4717; }
+    .found-actions .primary { animation: rise var(--dur-fast) var(--ease-out) backwards; }
 
     /* A device, as a card: what it is and what it would bring, and one button to bring it in. */
     .device-cards { display: grid; gap: .4rem; margin: 0; padding: 0; list-style: none; }
@@ -3511,6 +3506,7 @@
                background: var(--card); border: 1px solid var(--ember); border-radius: .4rem;
                cursor: pointer; }
     .add-one:hover { color: #fff; background: var(--ember); }
+    .add-one.primary:hover:not(:disabled), .add-one.primary.done { background: var(--ember-deep); }
     .add-one-label { transition: opacity var(--dur-fast); }
     .add-one-check { position: absolute; inset: 0; margin: auto; width: 1.1rem; height: 1.1rem;
                      stroke-dasharray: 1; stroke-dashoffset: 1; }
@@ -3602,6 +3598,21 @@
     .layout-offer { display: flex; gap: .8rem; align-items: center; flex-wrap: wrap;
                     padding: .7rem .8rem; margin-bottom: .6rem; background: var(--card);
                     border: 1px dashed var(--ember); border-radius: .5rem; }
+    /* With devices to add below it, it is the step to take first. */
+    .layout-offer.first { margin-bottom: 1.1rem; border: 1px solid var(--ember);
+                    background: color-mix(in srgb, var(--ember) 7%, var(--card));
+                    animation: layout-first 900ms var(--ease-out) 250ms 1 backwards; }
+    @keyframes layout-first {
+      from { box-shadow: 0 0 0 0 color-mix(in srgb, var(--ember) 45%, transparent); }
+      to { box-shadow: 0 0 0 .7rem transparent; }
+    }
+    @media (prefers-reduced-motion: reduce) { .layout-offer.first { animation: none; } }
+    .layout-first { margin-bottom: .3rem; font: 500 .7rem var(--mono); letter-spacing: .08em;
+                    text-transform: uppercase; color: var(--ember); }
+    .layout-first .about { border-color: currentColor; color: inherit; }
+    .layout-first .about-pop { font-family: var(--sans); letter-spacing: normal;
+                    text-transform: none; }
+    .layout-imported { margin: 0 0 .6rem; }
     .layout-offer-text { flex: 1 1 16rem; min-width: 0; }
     .layout-offer-text p { margin: 0; }
     .layout-offer-text p + p { margin-top: .25rem; }
@@ -3628,27 +3639,70 @@
                           transition: translate var(--dur-fast) var(--ease-out), color var(--dur-fast); }
     .home-card .device-card-inner:hover .home-chevron { color: var(--ember); translate: 3px 0; }
 
-    /* Between the two steps (transition.rs `step`): the step being left slides away and the
-       next comes in from the side it's going to, while the picked card and the heading become
-       each other. The page behind stays still. */
-    html[data-nav^="step"]::view-transition-group(root),
-    html[data-nav^="step"]::view-transition-group(page) { animation: none; }
+    /* Between two steps of a window (transition.rs `step`): the welcome and Add device. One thing
+       at a time: the step being left goes, and only then does the window take its new size and
+       the next step come in, from the side it's going to. The two are never readable at once.
+       The picked card and the heading become each other on the way. */
+    html[data-nav^="step"] { --step-wait: var(--dur-fast); }
+    /* The page behind is part of the still picture: with a name of its own it would be drawn
+       over the dimmed backdrop for as long as the change lasts. */
+    html[data-nav^="step"] :is(main, .floorplan .canvas) { view-transition-name: none; }
     html[data-nav^="step"]::view-transition-old(root),
-    html[data-nav^="step"]::view-transition-new(root),
-    html[data-nav^="step"]::view-transition-old(page),
-    html[data-nav^="step"]::view-transition-new(page) { animation: none; }
-    html[data-nav^="step"]::view-transition-group(add-hero) {
-        animation-duration: var(--dur-expressive); animation-timing-function: var(--ease-emphasized); }
+    html[data-nav^="step"]::view-transition-new(root) { animation: none; }
+    /* The window is drawn here and not from its picture, which would stretch as it resizes. What
+       it keeps from step to step (its heading, the dots) travels along with it. */
+    html[data-nav^="step"] :is(.modal:has(.add-step), .welcome-card) {
+        view-transition-name: step-frame; transition: none; }
+    html[data-nav^="step"] .modal:has(.add-step) .modal-head { view-transition-name: step-head; }
+    html[data-nav^="step"] .welcome-dots { view-transition-name: step-dots; }
+    /* A window's list scrolls: its picture is what shows of it, not the whole list. */
+    html[data-nav^="step"] .modal-body:has(.add-step) { view-transition-name: add-step; }
+    html[data-nav^="step"] .modal-body .add-step { view-transition-name: none; }
+    html[data-nav^="step"]::view-transition-group(*) {
+        animation-duration: var(--dur-expressive); animation-delay: var(--step-wait);
+        animation-timing-function: var(--ease-emphasized); animation-fill-mode: both; }
+    html[data-nav^="step"]::view-transition-group(step-frame) {
+        box-sizing: border-box; background: var(--card); border: 1px solid var(--line);
+        border-radius: .75rem; box-shadow: 0 1.5rem 3rem rgba(28, 23, 20, .18); }
+    html[data-nav^="step"]::view-transition-image-pair(step-frame) { display: none; }
+    html[data-nav^="step"]::view-transition-old(step-head),
+    html[data-nav^="step"]::view-transition-old(step-dots) { display: none; }
+    html[data-nav^="step"]::view-transition-new(step-head),
+    html[data-nav^="step"]::view-transition-new(step-dots) { animation: none; }
+    /* Each picture keeps its own size while the window changes. */
+    html[data-nav^="step"]::view-transition-old(add-step),
+    html[data-nav^="step"]::view-transition-new(add-step),
+    html[data-nav^="step"]::view-transition-old(add-hero),
+    html[data-nav^="step"]::view-transition-new(add-hero),
+    html[data-nav^="step"]::view-transition-new(step-head),
+    html[data-nav^="step"]::view-transition-new(step-dots) {
+        height: 100%; object-fit: none; object-position: center top; }
+    /* Cut to the window as it is at that moment: nothing hangs out of it while it grows. The
+       margin is the window's own padding, for the step to slide through. */
+    html[data-nav^="step"]::view-transition-image-pair(add-step) {
+        overflow: clip; overflow-clip-margin: 1.25rem; }
+    /* Add device's picture has the padding in it already. */
+    html[data-nav^="step"]:has(.modal .add-step)::view-transition-image-pair(add-step) {
+        overflow-clip-margin: 0px; }
+    /* The card and the heading start at the same corner. The one goes, and the other comes in
+       on its way to its place. */
+    html[data-nav^="step"]::view-transition-old(add-hero) {
+        object-position: left top; animation: step-gone var(--step-wait) ease-in both; }
+    html[data-nav^="step"]::view-transition-new(add-hero) {
+        object-position: left top;
+        animation: step-come var(--dur-expressive) var(--ease-emphasized) var(--step-wait) both; }
     html[data-nav="step-in"]::view-transition-old(add-step) {
-        animation: step-away-left var(--dur-layout) var(--ease-out) both; }
+        animation: step-away-left var(--step-wait) ease-in both; }
     html[data-nav="step-in"]::view-transition-new(add-step) {
-        animation: step-from-right var(--dur-expressive) var(--ease-emphasized) both; }
+        animation: step-from-right var(--dur-expressive) var(--ease-emphasized) var(--step-wait) both; }
     html[data-nav="step-out"]::view-transition-old(add-step) {
-        animation: step-away-right var(--dur-layout) var(--ease-out) both; }
+        animation: step-away-right var(--step-wait) ease-in both; }
     html[data-nav="step-out"]::view-transition-new(add-step) {
-        animation: step-from-left var(--dur-expressive) var(--ease-emphasized) both; }
-    @keyframes step-away-left { to { opacity: 0; translate: -2rem 0; } }
-    @keyframes step-away-right { to { opacity: 0; translate: 2rem 0; } }
+        animation: step-from-left var(--dur-expressive) var(--ease-emphasized) var(--step-wait) both; }
+    @keyframes step-gone { to { opacity: 0; } }
+    @keyframes step-come { from { opacity: 0; } }
+    @keyframes step-away-left { to { opacity: 0; translate: -1rem 0; } }
+    @keyframes step-away-right { to { opacity: 0; translate: 1rem 0; } }
     @keyframes step-from-right { from { opacity: 0; translate: 2rem 0; } }
     @keyframes step-from-left { from { opacity: 0; translate: -2rem 0; } }
 
@@ -3691,7 +3745,7 @@
     .log-copy.done { color: var(--ember); border-color: var(--ember); }
     .log-copy.done .copy-clip { opacity: 0; scale: .6; }
     .log-copy.done .copy-check { stroke-dashoffset: 0; opacity: 1; }
-    .log-copy.failed { color: #b4342c; border-color: #b4342c;
+    .log-copy.failed { color: var(--bad); border-color: var(--bad);
                        animation: shake var(--dur-expressive) var(--ease-out); }
     @keyframes shake { 20%, 60% { translate: -3px 0; } 40%, 80% { translate: 3px 0; } }
 
@@ -3741,6 +3795,8 @@
     @media (max-width: 40rem) {
       .modal-backdrop { padding: 0; align-items: flex-end; }
       .modal { max-width: none; height: 100%; border-radius: 0; border: none; }
+      html[data-nav^="step"]:has(.modal .add-step)::view-transition-group(step-frame) {
+          border: none; border-radius: 0; }
     }
 
     /* The assistant. Ask stays clickable before a model is ready: quiet, not disabled. */
@@ -3870,11 +3926,8 @@
     .chat-picks select {
         appearance: none; -webkit-appearance: none; max-width: 100%; min-width: 0;
         padding: .25rem 1.6rem .25rem .7rem; font: inherit; font-size: .78rem; color: var(--muted);
-        background-color: var(--bg); text-overflow: ellipsis;
-        background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%),
-                          linear-gradient(135deg, var(--muted) 50%, transparent 50%);
-        background-position: right .85rem center, right .6rem center;
-        background-size: .25rem .25rem; background-repeat: no-repeat;
+        background: var(--bg) var(--pick-arrow) right .6rem center / .6rem no-repeat;
+        text-overflow: ellipsis;
         border: 1px solid var(--line); border-radius: 1rem; cursor: pointer;
         transition: color var(--dur-fast), border-color var(--dur-fast); }
     .chat-picks select:hover { color: var(--fg); border-color: var(--ember); }
@@ -3945,12 +3998,7 @@
     .assistant-card .mode-body { animation: rise var(--dur-layout) var(--ease-out) backwards; }
     .assistant-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; }
     .assistant-actions.end { justify-content: flex-end; }
-    .assistant-card button.primary { padding: .45rem .9rem; font: inherit; font-size: .9rem;
-                                     font-weight: 500; color: #fff; background: var(--ember);
-                                     border: 1px solid var(--ember); border-radius: .4rem;
-                                     cursor: pointer; }
     .assistant-card button.primary:disabled { opacity: .6; cursor: progress; }
-    .quiet-button.danger:hover:not(:disabled) { color: #b4342c; border-color: #b4342c; }
     .assistant-progress { display: grid; gap: .3rem; font: .78rem var(--mono); color: var(--muted);
                           animation: drop-in var(--dur-base) var(--ease-out); }
     .assistant-progress .bar { height: .4rem; overflow: hidden; background: var(--sunk);
@@ -4097,10 +4145,10 @@
     .welcome-actions { display: flex; align-items: center; justify-content: flex-end; gap: .6rem;
                        width: 100%; margin-top: .75rem; }
     .welcome-hello .welcome-actions { justify-content: center; }
-    .welcome-next { padding: .5rem 1.1rem; font: inherit; font-weight: 500; color: #fff;
+    .welcome-next { padding: .5rem 1.1rem; white-space: nowrap; font: inherit; font-weight: 500; color: #fff;
                     background: var(--ember); border: 1px solid var(--ember);
-                    border-radius: .45rem; cursor: pointer; }
-    .welcome-next:hover:not(:disabled) { background: #ab4717; border-color: #ab4717; }
+                    border-radius: .4rem; cursor: pointer; }
+    .welcome-next:hover:not(:disabled) { background: var(--ember-deep); border-color: var(--ember-deep); }
     .welcome-next:disabled { opacity: .5; cursor: default; }
     .welcome-next:focus-visible { outline: 2px solid var(--ember); outline-offset: 2px; }
     .welcome .settings-field { text-align: left; }
@@ -4151,7 +4199,7 @@
     .person-role { color: var(--muted); font-size: .8rem; }
     .person-key { flex-basis: 100%; }
     .person-form { display: grid; gap: .6rem; max-width: 24rem; }
-    .drawer.open > .person-form { padding: .25rem 0 .5rem; }
+    .drawer.open > .person-form { padding: .6rem 0 .5rem; }
     .people-out { display: flex; justify-content: flex-end; }
 
     /* The Programs row: tokens. Each is a key with a name and, as small labels, what it may
@@ -4185,9 +4233,7 @@
                   background: var(--sunk); border-radius: 1rem; white-space: nowrap; }
     .token-sure { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .4rem;
                   animation: from-right var(--dur-base) var(--ease-out) backwards; }
-    button.press.danger { color: var(--error); border-color: color-mix(in srgb, var(--error) 50%, var(--line)); }
-    button.press.danger:hover:not(:disabled) { color: var(--card); background: var(--error);
-                                               border-color: var(--error); }
+    .token-sure button { padding: .25rem .65rem; font-size: .8rem; }
     /* The Activity row: who did what, newest first. */
     .activity-bar { display: flex; flex-wrap: wrap; align-items: end; gap: .8rem 1.2rem;
                     margin: .2rem 0 .8rem; }
@@ -4204,7 +4250,6 @@
     .act-why { flex-basis: 100%; overflow-wrap: anywhere; }
     .scope-chip.refusal { color: var(--error);
                           background: color-mix(in srgb, var(--error) 12%, var(--card)); }
-    .token-add span { margin-right: .3rem; color: var(--ember); font-weight: 600; }
     .token-form { display: grid; gap: .8rem; max-width: 30rem; }
     .drawer.open > .token-form { padding: .25rem 0 .5rem; }
     .token-form .switcher { width: fit-content; background: var(--card); }
@@ -4237,6 +4282,8 @@
     .phone-connect-code p { margin: .4rem 0 0; text-align: center; }
     .phone-connect-about { flex: 1 1 16rem; display: grid; gap: .8rem; justify-items: start; }
     .phone-connect-about p { margin: 0; }
+    .phone-connect-about dl { margin: 0; display: grid; gap: .5rem; }
+    .phone-connect-about dd { margin: 0; overflow-wrap: anywhere; }
     .phone-connect-about .settings-field { width: 100%; max-width: 24rem; }
     .token-secret { display: grid; gap: .6rem; padding: .8rem .9rem; border-radius: .7rem;
                     border: 1px solid color-mix(in srgb, #3f8f6b 45%, var(--line));
@@ -4301,7 +4348,7 @@
     .backup-there code { font: .8rem var(--mono); overflow-wrap: anywhere; }
     .backup-key-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
     .welcome-later { padding: .5rem 1.1rem; font: inherit; color: var(--muted); background: transparent;
-                     border: 1px solid var(--line); border-radius: .45rem; cursor: pointer; }
+                     border: 1px solid var(--line); border-radius: .4rem; cursor: pointer; }
     .welcome-later:hover:not(:disabled) { color: var(--fg); border-color: var(--ember); }
     .welcome-later:disabled { opacity: .5; cursor: default; }
     .welcome-actions label.backup-upload { margin: 0; }
@@ -4367,13 +4414,8 @@
     @media (prefers-color-scheme: dark) {
       .map .maplibregl-ctrl-attrib-button { filter: invert(1); }
     }
-    .map-zoom { position: absolute; z-index: 2; top: .5rem; right: .5rem; display: grid;
-                border: 1px solid var(--line); border-radius: .45rem; overflow: hidden;
-                background: var(--card); box-shadow: 0 .2rem .6rem rgba(28, 23, 20, .12); }
-    .map-zoom button { width: 2rem; height: 2rem; padding: 0; font: 500 1.05rem/1 var(--sans);
-                       color: var(--fg); background: none; border: 0; cursor: pointer; }
-    .map-zoom button + button { border-top: 1px solid var(--line); }
-    .map-zoom button:hover { color: var(--ember); background: var(--sunk); }
+    .map-zoom { position: absolute; z-index: 2; top: .5rem; right: .5rem; display: flex;
+                gap: .25rem; }
     /* The pin: Irori's mark on a stem, standing on the spot. It leans in under the pointer,
        lifts while it's held, and is put down with a bounce and one ring, like a marker on the
        Floorplan. The map places the element around it (`.map-pin-at`); `translate` and `scale`
@@ -4592,7 +4634,7 @@
        purpose (a switch, a pencil beside a name) keeps its size and takes presses around it. */
     @media (max-width: 720px) {
       button:not(.toggle, .marker, .icon-button, .about, .swatch), summary, select,
-      a.quiet-button, a.press, label.press, .add, .danger-button, .sidebar nav a,
+      a.quiet-button, a.press, label.press, .add, .sidebar nav a,
       .sidebar .settings-link, .sidebar a.mark { min-width: 2.75rem; min-height: 2.75rem; }
       a.quiet-button, a.add { display: inline-flex; align-items: center; justify-content: center; }
       .sidebar nav a, .sidebar .settings-link, .unroll { justify-content: center; }

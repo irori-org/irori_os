@@ -167,7 +167,7 @@ pub fn CameraTurn(id: EntityId, capabilities: CameraCapabilities) -> impl IntoVi
                 view! {
                     <label class="turn-presets small">
                         "Go to "
-                        <select on:change=move |event| {
+                        <select class="select-control" on:change=move |event| {
                             let chosen = event_target_value(&event);
                             if !chosen.is_empty() {
                                 send(

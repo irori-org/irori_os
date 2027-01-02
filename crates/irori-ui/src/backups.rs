@@ -350,7 +350,7 @@ fn Item(
     };
     let delete = {
         let name = name.clone();
-        move |_| {
+        move || {
             let name = name.clone();
             spawn_local(async move {
                 match api::delete_backup(&name).await {
@@ -388,13 +388,13 @@ fn Item(
                     view! {
                         <span class="token-sure">
                             <span class="muted small">"This cannot be undone."</span>
-                            <button type="button" class="press danger" on:click=delete>"Delete"</button>
                             <button type="button" class="press"
                                 on:click=move |_| {
                                     if deleting.get_untracked().as_deref() == Some(keep_name.as_str()) {
                                         deleting.set(None);
                                     }
                                 }>"Cancel"</button>
+                            <button type="button" class="danger-solid" on:click=move |event| if crate::modal::on_its_own(&event) { delete() }>"Delete"</button>
                         </span>
                     }.into_any()
                 } else {
@@ -553,7 +553,7 @@ fn RestoreForm(entry: BackupEntry) -> impl IntoView {
                 </label>
             })}
             <div class="scope-picks" role="group" aria-label="Items to restore">
-                {pick("Settings", "Rooms, names, automations, people and their passwords, the https certificate.",
+                {pick("Settings", "Rooms, names, automations, users and their passwords, the https certificate.",
                     |p| p.settings, |p| &mut p.settings, true)}
                 {pick("Extension data", "What extensions store, such as Zigbee pairings and keys.",
                     |p| p.extensions, |p| &mut p.extensions, true)}
@@ -588,7 +588,7 @@ fn RestoreForm(entry: BackupEntry) -> impl IntoView {
             </p>
             <div class="settings-form-actions">
                 <button type="button" disabled=move || busy.get() on:click=check>"Verify"</button>
-                <button type="button" class="add" disabled=move || busy.get() on:click=restore>
+                <button type="button" class="primary" disabled=move || busy.get() on:click=restore>
                     {move || if restarting.get() { "Restarting…" } else { "Restore and restart" }}
                 </button>
             </div>
@@ -753,9 +753,9 @@ fn Plan() -> impl IntoView {
             <div class="place-actions">
                 <span class="muted small" class:history-saved=move || done.get()
                     class:history-unsaved=move || !done.get() && changed()>
-                    {move || if done.get() { "Saved." } else if changed() { "Unsaved changes." } else { "" }}
+                    {move || if done.get() { "Saved." } else if changed() { "Not saved yet." } else { "" }}
                 </span>
-                <button type="button" class="add-one" class:busy=move || saving.get()
+                <button type="button" class="add-one primary" class:busy=move || saving.get()
                     disabled=move || saving.get() || !changed() on:click=save>
                     <span class="add-one-label">"Save"</span>
                 </button>
@@ -1178,8 +1178,8 @@ fn Places() -> impl IntoView {
                                         view! {
                                             <span class="token-sure">
                                                 <span class="muted small">"Backups already copied there are kept."</span>
-                                                <button type="button" class="press danger" on:click=move |_| remove(go.clone())>"Remove"</button>
-                                                <button type="button" class="press" on:click=move |_| { let _ = &keep; removing.set(None); }>"Keep"</button>
+                                                <button type="button" class="press" on:click=move |_| { let _ = &keep; removing.set(None); }>"Cancel"</button>
+                                                <button type="button" class="danger-solid" on:click=move |event| if crate::modal::on_its_own(&event) { remove(go.clone()) }>"Remove"</button>
                                             </span>
                                         }.into_any()
                                     } else {
@@ -1227,8 +1227,8 @@ fn Places() -> impl IntoView {
                 </div>
             })}
             {move || (!adding.get()).then(|| view! {
-                <button type="button" class="press token-add" on:click=move |_| { trouble.set(None); adding.set(true); }>
-                    <span aria-hidden="true">"+"</span>" Add location"
+                <button type="button" class="adder" on:click=move |_| { trouble.set(None); adding.set(true); }>
+                    <span class="plus" aria-hidden="true">"+"</span>"Add location"
                 </button>
             })}
             <div class="drawer" class:open=move || adding.get() inert=move || (!adding.get()).then_some("")>
@@ -1272,7 +1272,7 @@ fn Places() -> impl IntoView {
                     }}
                     <div class="settings-form-actions">
                         <button type="button" on:click=move |_| { trouble.set(None); adding.set(false); }>"Cancel"</button>
-                        <button type="submit" class="add" disabled=move || busy.get()>
+                        <button type="submit" class="primary" disabled=move || busy.get()>
                             {move || if busy.get() { "Saving…" } else { "Add and test" }}
                         </button>
                     </div>

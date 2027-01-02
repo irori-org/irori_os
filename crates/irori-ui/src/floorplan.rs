@@ -2515,7 +2515,7 @@ pub fn Floorplan() -> impl IntoView {
                                 </button>
                                 <button
                                     type="button"
-                                    class="solid"
+                                    class="primary"
                                     disabled=move || saving.get()
                                     on:click=move |_| save()
                                 >
@@ -2853,7 +2853,7 @@ fn FloorPicker(
                                 <button type="button" on:click=move |_| adding.set(false)>
                                     "Cancel"
                                 </button>
-                                <button type="submit" class="solid" disabled=move || busy.get()>
+                                <button type="submit" class="primary" disabled=move || busy.get()>
                                     {move || if busy.get() { "Adding…" } else { "Add" }}
                                 </button>
                             </div>
@@ -2862,8 +2862,9 @@ fn FloorPicker(
                     .into_any()
                 } else {
                     view! {
-                        <button class="add-another" type="button" on:click=move |_| open()>
-                            "+ Add a floor"
+                        <button class="adder" type="button" on:click=move |_| open()>
+                            <span class="plus" aria-hidden="true">"+"</span>
+                            "Add floor"
                         </button>
                     }
                     .into_any()
@@ -3382,8 +3383,8 @@ fn Inspector(
                             <input
                                 type="search"
                                 class="glyphs-search"
-                                placeholder="Find an icon"
-                                aria-label="Find an icon"
+                                placeholder="Search icons"
+                                aria-label="Search icons"
                                 prop:value=move || finding.get()
                                 on:input=move |event| finding.set(event_target_value(&event))
                             />
@@ -3789,7 +3790,7 @@ fn EmptyPlan(
                         <p class="empty-lede">"and this home has no floors yet"</p>
                         <button
                             type="button"
-                            class="solid"
+                            class="primary"
                             disabled=move || making.get()
                             on:click=move |_| make_ground_floor()
                         >
