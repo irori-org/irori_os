@@ -2464,7 +2464,7 @@ dependencies = [
 
 [[package]]
 name = "irori-protocol"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -2933,7 +2933,7 @@ dependencies = [
 
 [[package]]
 name = "irori-types"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "jiff",

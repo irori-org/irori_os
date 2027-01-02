@@ -177,7 +177,7 @@ People-facing spellings such as `brightness_pct` are the engine's to convert. Th
 context of the state change that started the run). An engine can't claim to be another
 extension or a person. `run_name` is what the engine calls what is running, such as the flow's
 name: the core keeps it with the call, without line breaks and at most 100 characters, and the
-device page says it ("by the flow Hall lights"). A core older than 1.10.0 ignores it.
+device page says it ("by the flow Hall lights"). Irori 1.10.0 and older ignore it.
 
 Errors of `call_service` begin with a code so an engine can branch without parsing prose:
 `unknown_entity:`, `not_supported:`, `not_running:`, `unavailable:`, `failed:`, `timeout:`.
