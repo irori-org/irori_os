@@ -269,6 +269,6 @@ drops the draft; Discard deletes it.
 | Live camera video | Stills only, through `picture` |
 | Cards from extensions, `contributes.dashboard` and `contributes.card` | Both stay reserved in the manifest. Extensions shipping dashboards come later |
 | Internet access from a page | Fonts, scripts and pictures ship inside the dashboard |
-| Energy | Issue #155 |
+| Energy | Proposed in [energy.md](energy.md) (issue #155): an extension with a dashboard, and what Irori needs for it |
 | A ready-made dashboard | A later official extension |
 | A sign-in that renews while a wall tablet uses it | A sign-in lasts 30 days today |
