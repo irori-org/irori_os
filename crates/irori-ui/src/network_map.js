@@ -440,10 +440,12 @@
         for (const n of s.d.nodes) s.pos[n.id] = base[n.id] || { x: CX, y: CY };
       }
 
+      // The way from a device to Irori. Its first hop is the one its last message came by (`via`),
+      // when the device has several and that's known.
       function routeOf(id) {
-        const r = [id], seen = new Set([id]);
-        let n = s.d.byId[id];
-        while (n && n.parent && s.d.byId[n.parent] && !seen.has(n.parent)) { r.push(n.parent); seen.add(n.parent); n = s.d.byId[n.parent]; }
+        const r = [id], seen = new Set([id]), from = s.d.byId[id];
+        let hop = from && (s.d.byId[from.via] ? from.via : from.parent);
+        while (hop && s.d.byId[hop] && !seen.has(hop)) { r.push(hop); seen.add(hop); hop = s.d.byId[hop].parent; }
         return r;
       }
 
@@ -526,22 +528,26 @@
       // in the rest, a moment after it spoke and at a moment of its own; and the map lets
       // sparks out one at a time.
       const CALM_MS = 10000, CALM_SPREAD_MS = 8000, DELAY_MS = 2500, SPACING_MS = 350;
+      // The least a message waits, so that the map that says which way it came is here first.
+      const ROUTE_MS = 300;
 
       // A device's state arrived: in a while, a spark from it to Irori. One a command caused goes
-      // out from Irori at once, and comes back: someone is watching for it.
+      // out from Irori at once, and comes back: someone is watching for it. Answers whether it's
+      // drawn at all.
       function report(id, commanded) {
         const n = s.d && s.d.byId[id];
-        if (!n || !live()) return;
+        if (!n || !live()) return false;
         const now = performance.now();
         s.heardAt = now;
         if (!commanded) {
-          if ((s.calm[id] || 0) > now) return;
-          const at = now + Math.random() * DELAY_MS;
+          if ((s.calm[id] || 0) > now) return false;
+          const at = now + ROUTE_MS + Math.random() * DELAY_MS;
           s.calm[id] = at + CALM_MS + Math.random() * CALM_SPREAD_MS;
           s.queue.push({ id, at });
-          return;
+          return true;
         }
         spark(id, true);
+        return true;
       }
 
       // Lets out the next spark that's due, if the last left long enough ago.
@@ -564,7 +570,7 @@
             size: 3.4, note: 'cmd',
             onArrive: () => {
               ripple(id, s.theme.litc, 30, 800); burst(id, s.theme.litc, 16, 1.4); shock(id, 70, 170);
-              later(() => send(up, color, { size: 2.8, note: n.net }), 120);
+              later(() => send(routeOf(id), color, { size: 2.8, note: n.net }), 120);
             },
           });
         } else {
@@ -1097,7 +1103,7 @@
         },
         setMotion(on) { s.motion = !!on; if (!s.motion) { s.packets = []; s.sparks = []; s.ripples = []; s.sweeps = []; s.queue = []; s.tween = null; } paint(); },
         setActive(on) { s.active = !!on; if (!s.active) { cancelAnimationFrame(s.raf); s.raf = 0; } paint(); },
-        report(id, commanded) { report(id, !!commanded); },
+        report(id, commanded) { return report(id, !!commanded); },
         scan() { scan(); },
         // Zooms by `factor` about the middle; `resetView` shows the whole map again.
         zoomBy(factor) { zoomAt(factor, { x: W / 2, y: H / 2 }); },

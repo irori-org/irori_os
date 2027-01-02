@@ -792,6 +792,11 @@ reads them, every few seconds (`GET /api/network`, [api.md](api.md) §3).
 | `links[].reading` | string, ≤ 16 | no | What was measured, for the link's label and the side panel: "-61 dBm", "LQI 148", "USB" |
 | `links[].detail` | string, ≤ 200 | no | |
 
+A device on `bluetooth` can have several links towards Irori: two proxies hear it, or a proxy and
+its vendor's hub. Its protocol lists the one its last change came by first, and sends the map
+before it reports that change. The device's messages are drawn along that link. The layout doesn't
+follow it, so the device stays where it is.
+
 At most 8 maps per protocol, each with at most 512 nodes and 2048 links. A map with a link to a
 node it doesn't have, or an id used twice, is refused (and logged), and the last good ones stay.
 
@@ -810,7 +815,8 @@ What draws a map today:
   Wi-Fi of its own, and the devices behind a hub hanging off it over Bluetooth. A device heard
   nearby hangs off this machine's Bluetooth radio, and one heard through an ESPHome Bluetooth proxy
   off that proxy (§5.7), each with its signal. One that has only Bluetooth and no hub isn't linked
-  to the cloud while it is heard.
+  to the cloud while it is heard. Messages are drawn through the proxy, the radio or the cloud that
+  delivered the change.
 - **ECHONET Lite**: each device on the home's network, straight from Irori. A device doesn't say
   whether it is on Wi-Fi or on a cable.
 - **ONVIF Cameras**: each camera, wired straight to Irori or on the home's Wi-Fi. A Reolink says which
