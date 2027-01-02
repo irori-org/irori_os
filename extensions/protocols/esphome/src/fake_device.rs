@@ -43,6 +43,11 @@ pub struct Commands {
 /// The made-up address of the SwitchBot meter the fake proxy hears.
 pub const HEARD: u64 = 0x0000_0200_0000_0001;
 
+/// The handles of the characteristics of the Bluetooth device it connects to.
+const GATT_WRITE: u32 = 10;
+const GATT_NOTIFY: u32 = 20;
+const GATT_CCCD: u32 = 21;
+
 /// One raw advert as the fake proxy sends it: a SwitchBot meter's manufacturer data, then its
 /// service data from the scan response, padded to ESPHome's 62 bytes.
 pub fn meter_advert() -> Vec<u8> {
@@ -289,6 +294,80 @@ fn answer(message: EspHomeMessage, commands: &Mutex<Commands>) -> Vec<EspHomeMes
                     },
                 )]
             }
+            // The Bluetooth device near it: it takes one connection, and answers each write
+            // with a notification of the same bytes, in reverse.
+            EspHomeMessage::BluetoothDeviceRequest(request) => {
+                let connected = request.request_type
+                    != i32::from(esphome_client::types::BluetoothDeviceRequestType::Disconnect);
+                vec![
+                    esphome_client::types::BluetoothDeviceConnectionResponse {
+                        address: request.address,
+                        connected,
+                        mtu: 247,
+                        error: 0,
+                    }
+                    .into(),
+                ]
+            }
+            EspHomeMessage::BluetoothGattGetServicesRequest(request) => vec![
+                esphome_client::types::BluetoothGattGetServicesResponse {
+                    address: request.address,
+                    services: vec![esphome_client::types::BluetoothGattService {
+                        characteristics: vec![
+                            esphome_client::types::BluetoothGattCharacteristic {
+                                short_uuid: 2,
+                                handle: GATT_WRITE,
+                                properties: 0x08,
+                                ..Default::default()
+                            },
+                            esphome_client::types::BluetoothGattCharacteristic {
+                                short_uuid: 3,
+                                handle: GATT_NOTIFY,
+                                properties: 0x10,
+                                descriptors: vec![esphome_client::types::BluetoothGattDescriptor {
+                                    short_uuid: 0x2902,
+                                    handle: GATT_CCCD,
+                                    ..Default::default()
+                                }],
+                                ..Default::default()
+                            },
+                        ],
+                        ..Default::default()
+                    }],
+                }
+                .into(),
+                esphome_client::types::BluetoothGattGetServicesDoneResponse {
+                    address: request.address,
+                }
+                .into(),
+            ],
+            EspHomeMessage::BluetoothGattNotifyRequest(request) => vec![
+                esphome_client::types::BluetoothGattNotifyResponse {
+                    address: request.address,
+                    handle: request.handle,
+                }
+                .into(),
+            ],
+            EspHomeMessage::BluetoothGattWriteDescriptorRequest(request) => vec![
+                esphome_client::types::BluetoothGattWriteResponse {
+                    address: request.address,
+                    handle: request.handle,
+                }
+                .into(),
+            ],
+            EspHomeMessage::BluetoothGattWriteRequest(request) => vec![
+                esphome_client::types::BluetoothGattWriteResponse {
+                    address: request.address,
+                    handle: request.handle,
+                }
+                .into(),
+                esphome_client::types::BluetoothGattNotifyDataResponse {
+                    address: request.address,
+                    handle: GATT_NOTIFY,
+                    data: request.data.into_iter().rev().collect(),
+                }
+                .into(),
+            ],
             EspHomeMessage::PingRequest(_) => vec![EspHomeMessage::PingResponse(
                 esphome_client::types::PingResponse {},
             )],
@@ -306,8 +385,9 @@ fn device_info() -> DeviceInfoResponse {
         model: "esp32".to_owned(),
         manufacturer: "Espressif".to_owned(),
         esphome_version: "2026.8.2".to_owned(),
-        // A Bluetooth proxy too: passive scanning and raw adverts.
-        bluetooth_proxy_feature_flags: 1 | crate::bluetooth::RAW_ADVERTISEMENTS,
+        // A Bluetooth proxy too: passive scanning, connections, services left to the client, and
+        // raw adverts.
+        bluetooth_proxy_feature_flags: 0b111 | crate::bluetooth::RAW_ADVERTISEMENTS,
         ..Default::default()
     }
 }

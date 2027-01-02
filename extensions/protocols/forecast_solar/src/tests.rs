@@ -135,7 +135,7 @@ fn start(base: &str, home: HomeSettings, stored: Shared<Option<Value>>, now: i64
                     let _ = reply.send(Ok(()));
                 }
                 Op::Place(reply) => {
-                    drop(reply.send(Ok(place.lock().expect("a place").clone())));
+                    drop(reply.send(Ok(place.lock().expect("a place").clone().into())));
                 }
                 other => panic!("not expected: {other:?}"),
             }

@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use irori_types::{RunCommand, StateReport};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::sync::mpsc::error::TrySendError;
@@ -618,7 +618,7 @@ fn enqueue_json(tx: &mpsc::Sender<String>, value: &impl Serialize) {
 
 type LoadReply = oneshot::Sender<Result<Option<serde_json::Value>, Rejected>>;
 type AskReply = oneshot::Sender<Result<serde_json::Value, String>>;
-type PlaceReply = oneshot::Sender<Result<irori_types::HomeSettings, Rejected>>;
+type PlaceReply = oneshot::Sender<Result<host::AtHome, Rejected>>;
 
 #[derive(Default)]
 struct Pending {
@@ -933,7 +933,7 @@ impl Pending {
         match place {
             Some(reply) => {
                 let _ = reply.send(match error {
-                    None => place_in(value.unwrap_or_default()),
+                    None => at_home_in(value.unwrap_or_default()),
                     Some(error) => Err(Rejected(error)),
                 });
             }
@@ -969,6 +969,28 @@ impl Pending {
             let _ = reply.send(result);
         }
     }
+}
+
+/// What a protocol reads of a `get_registry` answer. An entity it can't make out, of a kind newer
+/// than this extension, still has a protocol and an id.
+fn at_home_in(registry: serde_json::Value) -> Result<host::AtHome, Rejected> {
+    #[derive(Deserialize)]
+    struct Id {
+        protocol: irori_types::ProtocolId,
+        unique_id: irori_types::UniqueId,
+    }
+    let entities = registry
+        .get("entities")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|entity| Id::deserialize(entity).ok())
+        .map(|entity| (entity.protocol, entity.unique_id))
+        .collect();
+    Ok(host::AtHome {
+        place: place_in(registry)?,
+        entities,
+    })
 }
 
 /// The home's place in a `get_registry` answer. The answer left `place` out if nothing is set.
@@ -1752,17 +1774,23 @@ mod tests {
         };
 
         let home = ask(serde_json::json!({ "value": {
-            "entities": [{ "of a kind": "this extension has never heard of" }],
+            "entities": [
+                { "of a kind": "this extension has never heard of" },
+                { "protocol": "lamps", "unique_id": "one", "capabilities": { "kind": "new" } }
+            ],
             "place": { "time_zone": "Europe/Oslo", "latitude": 60.1, "longitude": 9.58 }
         }}))
         .await
         .expect("a place");
+        assert_eq!(home.entities.len(), 1);
+        assert_eq!(home.entities[0].1.as_str(), "one");
+        let home = home.place;
         assert_eq!(home.time_zone.expect("a zone").as_str(), "Europe/Oslo");
         let at = home.location.expect("a location");
         assert_eq!((at.latitude, at.longitude), (60.1, 9.58));
 
         let unset = ask(serde_json::json!({ "value": { "entities": [], "place": null } })).await;
-        assert_eq!(unset, Ok(irori_types::HomeSettings::default()));
+        assert_eq!(unset, Ok(host::AtHome::default()));
 
         let refused = ask(serde_json::json!({ "error": "not yours" })).await;
         assert_eq!(refused, Err(Rejected("not yours".into())));

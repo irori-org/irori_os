@@ -1,0 +1,86 @@
+[extension]
+id = "tesla"
+name = "Tesla"
+version = "0.1.0"
+irori = ">=1.10.0"
+# 1.10.0 is the first core that waits longer than 10 seconds for a protocol that asks (a car has
+# to wake before it hears a command), works out whether a GPS tracker is home, and shows a
+# vendor's setup steps in the extension's settings.
+description = "Reads and controls Tesla cars and energy sites, and shows the monthly cost of Tesla's API."
+author = "Irori contributors"
+license = "Apache-2.0"
+source = "https://github.com/irori-org/irori_os"
+config_schema = "config.schema.json"
+icon = "icon.svg"
+
+# Readings and commands go through Tesla's servers. Tesla bills every call to the developer
+# account; the extension counts what it spends, paces itself to a monthly allowance, and shows
+# the month on the Tesla account device.
+[[contributes.protocol]]
+iot_class = "cloud_polling"
+entity_kinds = ["sensor", "binary_sensor", "lock", "switch", "button", "number", "select", "climate", "cover", "device_tracker"]
+run = { command = "bin/irori-ext-tesla" }
+# Waking a sleeping car takes up to a minute before it hears the command.
+answer_within_seconds = 90
+# The public key, where Tesla looks for it, once the person publishes it. Before that, a random text
+# that shows whether the app's domain opens this Irori.
+public_file = "com.tesla.3p.public-key.pem"
+# The website and the cars have its public half: with a new key, both have to be done again.
+keeps = [{ key = "private_key", label = "The private key that your website and your cars trust" }]
+
+# Setting it up is one flow in the extension's settings. The first step is the settings form; the
+# extension says which of the others is to be done now (`Waiting::step`).
+setup = [
+  "Connect your Tesla app",
+  "Prove to Tesla that you own your domain",
+  "Sign in to Tesla",
+  "Approve Irori's key on your car",
+]
+
+# Step 2: Irori publishes the public key at the domain, or the person puts it there. Then the app
+# is registered with Tesla, and the keys are compared.
+[[contributes.protocol.actions]]
+id = "publish_key"
+label = "Publish now"
+place = "setup"
+answer_within_seconds = 30
+
+[[contributes.protocol.actions]]
+id = "check_key"
+label = "Check the key"
+place = "setup"
+answer_within_seconds = 30
+
+# Step 3: the person signs in on Tesla's site and pastes back the address they land on.
+[[contributes.protocol.actions]]
+id = "sign_in"
+label = "Finish signing in"
+place = "setup"
+answer_within_seconds = 30
+
+[[contributes.protocol.actions.ways]]
+id = "landed"
+label = "I signed in"
+hint = "Copy the full address of the page that Tesla opened and paste it here. The address expires after a few minutes."
+fields = [{ id = "address", label = "Address of the page", placeholder = "https://…?code=…&state=…", landing = true }]
+
+# Step 4: look now whether the car has the key, instead of at the next daily list.
+[[contributes.protocol.actions]]
+id = "check_car"
+label = "I approved the key"
+place = "setup"
+answer_within_seconds = 30
+
+# Or not now: Irori reads the car without the key.
+[[contributes.protocol.actions]]
+id = "car_later"
+label = "Set up later"
+place = "setup"
+
+[[contributes.protocol.actions]]
+id = "sign_out"
+label = "Sign out of Tesla"
+place = "account"
+
+[permissions]
+network = ["*.vn.cloud.tesla.com"]

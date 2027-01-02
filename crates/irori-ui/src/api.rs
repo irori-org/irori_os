@@ -177,6 +177,9 @@ pub struct Extension {
     /// so it has to join again to come back (Zigbee).
     #[serde(default)]
     pub unpairs: bool,
+    /// The titles of the steps that set it up, for one whose setup is a flow (`setup.rs`).
+    #[serde(default)]
+    pub setup: Vec<String>,
     /// What to check when a device isn't found, with a button to its settings.
     #[serde(default)]
     pub missing_hint: Option<String>,
@@ -1192,6 +1195,12 @@ pub struct CatalogEntry {
     /// The installed one takes messages from outside with nobody signed in.
     #[serde(default)]
     pub webhook: bool,
+    /// The file the installed one publishes at `/.well-known/appspecific/<name>`, by name.
+    #[serde(default)]
+    pub public_file: Option<String>,
+    /// What the installed one keeps after an uninstall, unless that is deleted too.
+    #[serde(default)]
+    pub keeps: Vec<String>,
     /// What Update would install, for a package that has an official extension's id without
     /// being it.
     #[serde(default)]
@@ -1415,9 +1424,19 @@ pub async fn install_extension(
     package_checked(response).await
 }
 
-/// `force` uninstalls it even though it couldn't undo what it changed outside Irori.
-pub async fn uninstall_extension(id: &str, force: bool) -> Result<(), PackageRefused> {
-    let query = if force { "?force=true" } else { "" };
+/// `force` uninstalls it even though it couldn't undo what it changed outside Irori. `forget`
+/// also deletes what it keeps for the next install.
+pub async fn uninstall_extension(
+    id: &str,
+    force: bool,
+    forget: bool,
+) -> Result<(), PackageRefused> {
+    let query = match (force, forget) {
+        (false, false) => "",
+        (true, false) => "?force=true",
+        (false, true) => "?forget=true",
+        (true, true) => "?force=true&forget=true",
+    };
     let response = delete(&format!("/api/extensions/{id}{query}"))
         .send()
         .await
@@ -2852,6 +2871,36 @@ pub async fn sign_in(user: &str, password: &str) -> Result<Session, String> {
         .await
         .map_err(unreachable)?;
     read(response).await
+}
+
+/// What the QR code that connects a phone is made from (`server/phones.rs`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct PhoneCode {
+    /// Signs one phone in, once.
+    pub code: String,
+    pub seconds: u64,
+    /// Whether Irori serves https itself.
+    pub https: bool,
+    pub fingerprint: Option<String>,
+    pub home: Option<String>,
+    pub outside: Option<String>,
+    /// An extension opens Irori to the internet, but Irori doesn't know its address.
+    pub outside_unknown: bool,
+}
+
+pub async fn make_phone_code() -> Result<PhoneCode, String> {
+    read(post("/api/phones/code").send().await.map_err(unreachable)?).await
+}
+
+/// Ends the code [`make_phone_code`] made, if no phone used it yet.
+pub async fn end_phone_code() -> Result<(), String> {
+    checked(
+        delete("/api/phones/code")
+            .send()
+            .await
+            .map_err(unreachable)?,
+    )
+    .await
 }
 
 pub async fn sign_out() -> Result<(), String> {

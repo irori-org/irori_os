@@ -26,6 +26,7 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use crate::bluetooth::{self, Wanted};
+use crate::gatt::{self, Gatt};
 use crate::map;
 use crate::settings::Key;
 
@@ -117,12 +118,14 @@ const CAUSED_BY_WINDOW: Duration = Duration::from_secs(10);
 
 /// Runs one device until the protocol stops (its command channel closes), or until it turns
 /// out to be locked. `key` is its encryption key, for a device that announced it wants one.
+/// `jobs` are what other extensions ask of the Bluetooth devices near it.
 pub async fn run(
     connection: Connection,
     key: Option<Key>,
     wanted: Wanted,
     events: mpsc::Sender<Event>,
     mut calls: mpsc::Receiver<IncomingCall>,
+    mut jobs: mpsc::Receiver<gatt::Job>,
 ) {
     let address = connection.address;
     let mut retry = FIRST_RETRY;
@@ -135,17 +138,22 @@ pub async fn run(
     let mut warned = false;
     loop {
         let mut connected = false;
+        let mut links = Gatt::default();
         let ended = session(
             connection,
             key.as_ref(),
             &wanted,
             &events,
             &mut calls,
+            &mut jobs,
+            &mut links,
             &mut known,
             &mut warned,
             &mut connected,
         )
         .await;
+        // The board closes its Bluetooth connections when it loses this one.
+        links.end("the connection to the Bluetooth proxy was lost");
         match ended {
             // The run loop dropped our command channel: the protocol is stopping.
             Ok(Ended::Stopping) => break,
@@ -199,12 +207,15 @@ pub async fn run(
                         incoming.reply(Err(ServiceError::unavailable(why)));
                     }
                 },
+                Some(job) = jobs.recv() => job.refuse(NO_PROXY),
             }
         }
         retry = (retry * 2).min(MAX_RETRY);
     }
     refuse_pending(&mut calls, address).await;
 }
+
+const NO_PROXY: &str = "the Bluetooth proxy is not connected";
 
 /// Answers whatever is still queued on the way out. A command that is simply dropped reaches
 /// its caller as "the protocol dropped the call", which says nothing; this says what
@@ -266,6 +277,8 @@ async fn session(
     wanted: &Wanted,
     events: &mpsc::Sender<Event>,
     calls: &mut mpsc::Receiver<IncomingCall>,
+    jobs: &mut mpsc::Receiver<gatt::Job>,
+    links: &mut Gatt,
     known: &mut Option<UniqueId>,
     warned: &mut bool,
     connected: &mut bool,
@@ -394,8 +407,10 @@ async fn session(
                     host: irori_protocol::types::host_name(&format!("{}.local", device.name))
                         .filter(|_| !device.name.is_empty()),
                     online: true,
+                    connects: gatt::connects(device.bluetooth_proxy_feature_flags),
                 },
             };
+            *links = Gatt::new(device.bluetooth_proxy_feature_flags);
             if events.send(proxy).await.is_err() {
                 return Ok(Ended::Stopping);
             }
@@ -412,6 +427,7 @@ async fn session(
     let mut asked = false;
 
     loop {
+        let due = links.due();
         tokio::select! {
             message = client.try_read() => {
                 // Anything at all is proof it's still there.
@@ -419,6 +435,13 @@ async fn session(
                 let message = match message {
                     Ok(message) => message,
                     Err(e) => return Ok(Ended::Disconnected(format!("{address} stopped answering: {e}"))),
+                };
+                let message = match links.hear(message, Instant::now()) {
+                    Ok(send) => {
+                        pass_on(&mut client, send, address).await?;
+                        continue;
+                    }
+                    Err(other) => *other,
                 };
                 match message {
                     EspHomeMessage::PingRequest(_) => {
@@ -460,6 +483,14 @@ async fn session(
                 let key = by_unique_id.get(&incoming.call.unique_id).copied();
                 command(&mut client, incoming, key, &learned, &mut commanded).await;
             }
+            Some(job) = jobs.recv() => {
+                let send = links.take(job, Instant::now());
+                pass_on(&mut client, send, address).await?;
+            }
+            () = tokio::time::sleep_until(due.unwrap_or_else(Instant::now)), if due.is_some() => {
+                let send = links.tick(Instant::now());
+                pass_on(&mut client, send, address).await?;
+            }
             _ = quiet.tick() => {
                 if asked {
                     return Ok(Ended::Disconnected(format!(
@@ -473,6 +504,21 @@ async fn session(
             }
         }
     }
+}
+
+/// Sends the board what its Bluetooth connections need.
+async fn pass_on(
+    client: &mut EspHomeClient,
+    messages: Vec<EspHomeMessage>,
+    address: SocketAddr,
+) -> Result<(), String> {
+    for message in messages {
+        client
+            .try_write(message)
+            .await
+            .map_err(|e| format!("cannot send a Bluetooth request to {address}: {e}"))?;
+    }
+    Ok(())
 }
 
 /// Hello, then the device's own description. The client library sends `HelloRequest` and
@@ -1112,6 +1158,7 @@ mod tests {
             Wanted::default(),
             events_tx,
             calls_rx,
+            mpsc::channel(1).1,
         ));
         let event = tokio::time::timeout(Duration::from_secs(10), events.recv())
             .await
@@ -1166,6 +1213,7 @@ mod tests {
             Wanted::default(),
             events_tx,
             calls_rx,
+            mpsc::channel(1).1,
         ));
 
         // What it has. The fake device also offers a camera, which Irori has no kind for.
@@ -1355,6 +1403,7 @@ mod tests {
             wanted,
             events_tx,
             calls_rx,
+            mpsc::channel(1).1,
         ));
         let mut proxy = None;
         let mut heard = None;
@@ -1385,12 +1434,80 @@ mod tests {
             Wanted::new(&["kitchen-proxy".to_owned()]),
             events_tx,
             calls_rx,
+            mpsc::channel(1).1,
         ));
         assert!(matches!(events.recv().await, Some(Event::Arrived { .. })));
         // Its states come next; a subscription would have been sent before them.
         let _ = tokio::time::timeout(Duration::from_millis(200), events.recv()).await;
         assert!(asked.lock().expect("not poisoned").bluetooth.is_empty());
         task.abort();
+    }
+
+    /// A Bluetooth connection over a real socket: opened, written to, its notification heard,
+    /// and closed, while the board's own events go on.
+    #[tokio::test]
+    async fn a_bluetooth_device_is_reached_through_the_board() {
+        use irori_protocol::{Incoming, host};
+        use serde_json::json;
+
+        let (address, _) = fake_device::start().await;
+        let (events_tx, mut events) = mpsc::channel(64);
+        let (_calls_tx, calls_rx) = mpsc::channel(8);
+        let (jobs, jobs_rx) = mpsc::channel(8);
+        let task = tokio::spawn(run(
+            Connection { id: 1, address },
+            None,
+            Wanted::new(&["fake".to_owned()]),
+            events_tx,
+            calls_rx,
+            jobs_rx,
+        ));
+        while !matches!(events.recv().await, Some(Event::Proxy { .. })) {}
+        let drain = tokio::spawn(async move { while events.recv().await.is_some() {} });
+
+        let ask = async |method: &str, mut params: serde_json::Value| {
+            let (mut ctx, host) = host::connect();
+            if method != gatt::CONNECT {
+                params["connection"] = json!("fake/1/1");
+            }
+            let (incoming, answer) = host::incoming_ask("ecoflow".into(), method.into(), params);
+            host.actions.send(incoming).await.expect("sent");
+            let Some(Incoming::Ask(ask)) = ctx.next().await else {
+                panic!("an ask");
+            };
+            let job = if method == gatt::CONNECT {
+                gatt::Job::Connect {
+                    id: "fake/1/1".into(),
+                    address: fake_device::HEARD,
+                    address_type: 1,
+                    ask,
+                }
+            } else {
+                gatt::Job::Use(ask)
+            };
+            jobs.send(job).await.expect("the task is running");
+            tokio::time::timeout(Duration::from_secs(5), answer)
+                .await
+                .expect("in time")
+                .expect("answered")
+        };
+        let write = "00000002-0000-1000-8000-00805f9b34fb";
+        let notify = "00000003-0000-1000-8000-00805f9b34fb";
+        let opened = ask(gatt::CONNECT, json!({})).await.expect("connected");
+        assert_eq!(opened["mtu"], 247);
+        let heard = json!({ "characteristic": notify });
+        let first = ask(gatt::NOTIFICATIONS, heard).await.expect("subscribed");
+        assert_eq!(first, json!({ "cursor": 0, "values": [] }));
+        let data = json!({ "characteristic": write, "data": "0102ff" });
+        ask(gatt::WRITE, data).await.expect("written");
+        let heard = json!({ "characteristic": notify, "since": 0, "wait_ms": 5000 });
+        let heard = ask(gatt::NOTIFICATIONS, heard).await.expect("heard");
+        assert_eq!(heard, json!({ "cursor": 1, "values": ["ff0201"] }));
+        ask(gatt::DISCONNECT, json!({})).await.expect("closed");
+        let data = json!({ "characteristic": write, "data": "01" });
+        assert!(ask(gatt::WRITE, data).await.is_err(), "it is closed");
+        task.abort();
+        drain.abort();
     }
 
     /// A command for a device that isn't answering is refused with a reason. Dropping it would
@@ -1408,6 +1525,7 @@ mod tests {
             Wanted::default(),
             events_tx,
             calls_rx,
+            mpsc::channel(1).1,
         ));
 
         match events.recv().await {

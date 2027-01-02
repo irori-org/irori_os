@@ -8,7 +8,7 @@ the [README](../README.md#install).
 Options go after `bash -s --`:
 
 ```sh
-url=https://github.com/nicosandller/irori_os/releases/latest/download/install.sh
+url=https://github.com/irori-org/irori_os/releases/latest/download/install.sh
 curl -fsSL "$url" | bash -s -- --version 0.2.0    # a specific release
 curl -fsSL "$url" | bash -s -- --system           # /usr/local/bin (needs root)
 curl -fsSL "$url" | bash -s -- --binary ./target/release/irori   # a local build
@@ -84,6 +84,12 @@ Android saves a shortcut that opens in the browser.
 A dashboard's own full-screen page (`?kiosk`) can be added too: the shortcut opens that
 dashboard.
 
+**The Irori app for Android** uses the home address at home and the outside address elsewhere. It
+is a test build for now ([how to install it](../android/README.md)), and Irori must run with
+`--tls`. To connect it, open **Settings → Phone app** on another screen, select **Show QR code**, and
+scan the code with the app. It also signs you in, so do not share the code: it works once, for five
+minutes.
+
 ## Devices, rooms and extensions
 
 The web page has Floorplan, Devices, Extensions and Settings pages, plus the assistant once a
@@ -94,7 +100,7 @@ want on the **Extensions** page.
 and it lists what it has found and what each device would bring, with **Add** on each or
 **Add all**. Removing a device deletes everything Irori keeps about it (name, room, entities,
 floorplan spot, history) and puts it back in that list. Uninstalling an extension removes its
-devices the same way.
+devices the same way, and the passwords and keys you gave it: enter them again if you reinstall it.
 
 **From outside the home.** The Cloudflare Tunnel extension opens Irori from the internet, once an
 owner has a password: [remote-access.md](remote-access.md) has the steps.

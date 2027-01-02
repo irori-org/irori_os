@@ -1,0 +1,11 @@
+[package]
+name = "irori-fmp4"
+description = "Fragmented MP4 for live video: the init segment and the fragments a browser's Media Source Extensions play."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true

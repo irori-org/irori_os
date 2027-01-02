@@ -11,6 +11,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <!-- Reading the QR code that connects the app. The addresses can be typed instead. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
 
     <!-- No backups: the app holds sign-ins that last 30 days. -->
     <application
@@ -42,11 +45,19 @@
                 android:resource="@xml/shortcuts" />
         </activity>
 
+        <!-- Not made again when the phone is turned: a scanned code signs in once, and its answer
+             must find the screen that asked. -->
         <activity
             android:name=".SetupActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation"
             android:exported="false"
             android:label="@string/setup_title"
             android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".ScanActivity"
+            android:exported="false"
+            android:label="@string/scan" />
 
         <service
             android:name=".DownloadService"

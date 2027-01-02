@@ -80,10 +80,18 @@ call that caused them as their parent. Each needs its scope, as an engine's requ
 
 **Where the home is.** A protocol that needs the home's location and time zone, such as a weather
 forecast, asks for `api = ["registry:read"]` and calls `ProtocolContext::place()`. From a process
-that is `get_registry` on the wire, of which the SDK keeps only `place`. Either part is absent
+that is `get_registry` on the wire, of which the SDK keeps only `place` here. Either part is absent
 until the owner sets it, and nothing says when it changes: ask again now and then. The
 coordinates are somebody's address, so a protocol never logs them, rounds what it sends to a
 service, and names that service in its `network` permission.
+
+**What a person added.** A device that is only found is not in the home (§6). Where connecting to
+one has a cost, such as an EcoFlow power station that then refuses every other app, a protocol
+describes what it finds, asks for `api = ["registry:read"]` and calls `ProtocolContext::in_home()`
+now and then: the `unique_id`s of its own entities that are in the home. It connects once a device's
+entities are there, and disconnects when they no longer are. The core forgets what a protocol
+described when that stops, so the protocol keeps which devices were in the home and describes them
+again first. From a process this is `get_registry` too.
 
 **Isolation.** Built-in protocols run in their own task, and **must never block**: no
 long computation, blocking I/O, or `std::thread::sleep`, in `run` or before it returns its
@@ -179,7 +187,7 @@ isn't the network listening for devices, so the "+ Add device" screen leaves it 
   switch opens the same network, and that shows as the same countdown.
 - An open action can be **stopped** early. The protocol receives the same action with `stop` set.
 - An action can have **ways**, each a small form: `[[...actions.ways]]` with `id`, `label`, an
-  optional `hint`, `fields = [{ id, label, hint?, placeholder?, secret? }]` (lines of text) and
+  optional `hint`, `fields = [{ id, label, hint?, placeholder?, secret?, landing? }]` (lines of text) and
   `settings = [...]` (names from the extension's `config_schema`). At most 4 ways, 4 fields and 8
   settings each. Matter's "Add device" has two: *It is set up in another app* (a pairing code) and
   *It is new, or reset* (a pairing code, plus Bluetooth and the Wi-Fi network to join).
@@ -199,7 +207,6 @@ isn't the network listening for devices, so the "+ Add device" screen leaves it 
   `answer_within_seconds` (1 to 300). The core waits that long for it instead of the usual ten
   seconds. Adding a Matter device takes up to two minutes, about five over Bluetooth. While it waits, the protocol keeps
   serving everything else: it answers the action from a task of its own.
-
 - An action can answer with something to **show** (`IncomingAction::answer`): a `text` of up to 1000
   bytes in place of the page's own "Done", or a `qr`, a code to scan with a phone (up to 1000 bytes),
   with a `text` that says what to do with it. SwitchBot signs in with its own app this way.
@@ -209,6 +216,19 @@ isn't the network listening for devices, so the "+ Add device" screen leaves it 
     or with how it ended. The page stops asking when the person cancels or leaves.
   - Such a code can let whoever reads it finish the sign-in. The core passes it only to the page that
     asked. It is not in the home's state, the activity list or the log.
+- `place = "setup"` is for an action that finishes a setup step (§6.6). It is drawn only inside the
+  step that names it.
+- `landing = true` on a field says that it takes the address a vendor's sign-in page sends the person
+  back to. If that address is this Irori's own `/irori/<extension id>`, the page there fills the
+  field in and runs the action. It needs an owner who is signed in to Irori, like any action. At
+  another address, the person pastes it: the form is folded away in the step. The field is the only one
+  of its way, and the protocol checks that the address answers the sign-in it asked for (`state`).
+  - A vendor that takes only public `https` addresses can send the person to
+    `https://my.irori-os.com/irori/<extension id>` ([return-page](../../return-page/README.md)). That
+    page sends the person to the same path at their own Irori.
+  - For that, the page adds its own address to the `state` of the step's link (§6.6), if the link has
+    one: `<state>.<address in lowercase hex>`. The protocol compares only what is before the first
+    dot, so a `state` that it makes has no dot.
 - `place = "account"` is for signing in to a vendor's account and out of it. The action is at the top
   of the extension's settings, and the settings button on its card says "Sign in" while an action
   with ways is offered. One with ways is also on "+ Add device". The protocol offers signing in while
@@ -416,9 +436,9 @@ well as through the machine's own adapter.
   by the board's name or Wi-Fi MAC address, empty by default. Not by friendly name: ready-made
   proxy firmware gives every unit the same one. Taking a proxy takes it from any other
   listener, Home Assistant included, so it's moved over one board at a time, on purpose.
-- **Who may ask** is ESPHome's manifest's `answers`. A new Bluetooth extension (EcoFlow, #134)
-  is added there.
-- **Asking is polling.** The asker asks every few seconds, and the answer holds what was heard
+- **Who may ask** is ESPHome's manifest's `answers`. A new Bluetooth extension is
+  added there.
+- **Asking for adverts is polling.** The asker asks every few seconds, and the answer holds what was heard
   since it last asked. Adverts arrive a couple of seconds late, which suits sensors; one that
   needs to react sooner uses a connection (below).
 
@@ -437,7 +457,7 @@ The answer, `{ run, cursor, proxies, adverts }`:
 |---|---|---|
 | `run` | integer | Changes when the ESPHome extension restarts. Send it back as `run` |
 | `cursor` | integer | Pass it back as `since` |
-| `proxies[]` | `{ device, name, host?, online }` | Every proxy named in the settings that ESPHome has met: `device` is its `unique_id` in ESPHome (its MAC), `host` its mDNS host as `NetworkNode::host` keeps it (`living-room-proxy.local`), for the network map |
+| `proxies[]` | `{ device, name, host?, online, connects }` | Every proxy named in the settings that ESPHome has met: `device` is its `unique_id` in ESPHome (its MAC), `host` its mDNS host as `NetworkNode::host` keeps it (`living-room-proxy.local`), for the network map, `connects` whether it can open connections |
 | `adverts[]` | `{ address, proxy, rssi, age_ms, manufacturer, service }` | One per device and proxy that heard it since `since`: the latest, with manufacturer and service data merged across its adverts and scan responses, at most 8 company ids and 8 UUIDs (past that, only the latest advert's). `age_ms` is how long ago the proxy heard it; an asker dates the advert by it. `address` is `AA:BB:CC:DD:EE:FF`; `proxy` a `device` above; `manufacturer` maps a company id (decimal) and `service` a UUID to the data in hex |
 
 ESPHome keeps the latest advert of at most 2048 devices across its proxies, forgetting the oldest
@@ -450,10 +470,30 @@ board, by the same host, as a device on Wi-Fi. The map joins the two (§6.8), so
 node with ESPHome's Wi-Fi link on one side and the asker's Bluetooth links, each with its signal,
 on the other.
 
-**Not yet: connections.** Commands to a lock (#140) and an EcoFlow (#134) need a connection
-through the proxy, not just its adverts. They will be more methods on the same path,
-`bluetooth.connect`, `bluetooth.write`, `bluetooth.read`, `bluetooth.notifications`, `bluetooth.disconnect`, with
-ESPHome holding the connection and the proxy's slots (3 by default). They aren't built yet.
+**Connections.** Commands to a lock and everything about an EcoFlow need a connection through the
+proxy, not just its adverts. ESPHome holds the connection; the asker names it in each question. A
+proxy named by its board as able to (`connects` in `proxies`) takes 3 at a time by default.
+
+| Method | Params | Answer |
+|---|---|---|
+| `bluetooth.connect` | `{ address, proxy? }` | `{ connection, proxy, address, mtu, characteristics }`. Through `proxy`, or the one that heard the device loudest. The device must have been heard in the last 5 minutes: the kind of its address comes from its advert. `characteristics[]` is `{ uuid, handle, properties }`, the UUID in full |
+| `bluetooth.write` | `{ connection, characteristic, data, response? }` | `{}`. `data` is hex, at most 512 bytes. With `response` (the default), once the device confirmed it |
+| `bluetooth.read` | `{ connection, characteristic }` | `{ data }` |
+| `bluetooth.notifications` | `{ connection, characteristic, since?, wait_ms? }` | `{ cursor, values }`. The first question subscribes. Then what came after `since`, waiting up to `wait_ms` (at most 10 000) for something. Sending the last `cursor` as `since` confirms what came before it, so a lost answer loses nothing |
+| `bluetooth.disconnect` | `{ connection }`, or `{ address, proxy }` | `{}`. The second form ends the asker's connection to that device, also one still being opened: an asker that gives up on `bluetooth.connect` has no `connection` yet |
+
+- **A connection belongs to the extension that opened it.** Nobody else can use it, and a device
+  has one connection at a time.
+- **It ends** when the device or the board drops it, when the board leaves the network, and when
+  its owner asks nothing about it for a minute. The next question about it is refused, and the
+  owner connects again. An owner that falls 512 notifications behind loses the connection rather
+  than some of them.
+- **One operation at a time** goes to the device, in the order asked; others wait their turn, at
+  most 16. A write without response is answered once it is sent, and the next operation waits until
+  the board says it is out. The device has 10 seconds to answer an operation, from when it is sent;
+  without an answer the connection is closed. One that waits more than 8 seconds for its turn fails
+  and is never sent.
+- `irori_protocol::bluetooth::Proxied` in the SDK asks these for a Rust protocol.
 
 ### 5.8 Webhooks
 
@@ -477,6 +517,38 @@ Some vendors' clouds send a message when something changes, to an address the cu
 - **Registering the address is the protocol's work**, and so is deleting it: a protocol that
   registered one also declares `tidies_up` (§5.6). It never replaces an address that isn't its own
   without the owner's decision.
+
+### 5.9 A public file
+
+Some vendors read a small file from the customer's own domain, a public key for example (Tesla). A
+protocol that declares `public_file = "com.vendor.key.pem"` publishes one at
+`GET /.well-known/appspecific/<name>`. When the domain is this Irori's public address, the person
+does not need another website for it.
+
+- **Anyone who can reach Irori can read it**, with nobody signed in. From the internet, the rules for
+  every visitor apply first (§5.8).
+- **The core serves one stored value and nothing else:** the text that the protocol keeps under the
+  store key `public_file`. In the SDK, `ProtocolContext::publish_file` puts it there. It is at most
+  16 KB, and always sent as plain text.
+- **The name is one path segment** of letters, digits, `-`, `_` and single dots. Only
+  `appspecific/` is open to extensions: other names under `/.well-known/` can prove who controls the
+  domain.
+- **It is served while the protocol runs.** An address that no running protocol has answers `404`. If
+  two declare the same name, the first by id that has published something is served.
+
+### 5.10 What stays after an uninstall
+
+Uninstalling deletes everything that a protocol stored. For most values that is correct. A private
+key can be different: when a vendor's website and a car trust it, a new key means that the person has
+to do the work outside Irori again. A protocol lists such values in its manifest:
+`keeps = [{ key = "private_key", label = "The private key that your cars trust" }]`.
+
+- **The owner is told.** The Extensions page and `irori extensions uninstall` show each `label`
+  before the uninstall, and can delete the values too (`DELETE /api/extensions/<id>?forget=true`,
+  `--forget`).
+- **Only the listed values stay.** Sign-in tokens, readings and all other stored values are deleted.
+- **Only an official extension keeps values.** A package from an address can have any id. Before Irori
+  installs such a package, it deletes what an extension with that id kept.
 
 **What it can't do:** see or change other protocols' devices and entities (without the `api`
 permissions, [extensions.md](extensions.md) §7), touch rules, write history, or set timestamps and
@@ -578,7 +650,9 @@ in touch with it, whether it's new or described again after a restart. When a de
 network, set it `unavailable` (per device, or per entity); the last value stays. Setting the same
 availability again counts as hearing from the device (it moves `last_reported`); the core marking
 entities unavailable after a crash doesn't, so "last heard from" stays true. When the
-protocol itself stops or crashes, the core marks all its entities `unavailable`.
+protocol itself stops or crashes, the core marks all its entities `unavailable`. All of this also
+holds for a device that waits to be added: once it is in the home, each entity has the availability
+the protocol last gave it.
 
 ### 6.5 Health
 
@@ -602,12 +676,40 @@ stopped protocol is out of date.
 |---|---|---|---|
 | `unique_id` | `UniqueId` | yes | The handle the device will have once it's in the registry, so what a person provides now stays attached to it (ROADMAP D31) |
 | `name` | `Name` | yes | What it announced itself as |
-| `reason` | string | yes | What's needed, in a sentence: `it wants an encryption key`, `the encryption key doesn't match` |
+| `reason` | string | yes | What's needed: `it wants an encryption key`, `the encryption key doesn't match`. A step done elsewhere may take a few lines (where to go, what to do, what to expect); each line is a paragraph, and a line that is only an `https://` address is shown as an address |
 | `secret` | `{ path, label, hint? }` | no | Where a secret that would unlock it goes |
+| `link` | `{ label, url, scan? }` | no | A page to open for the step, when it's done somewhere else: signing in to a vendor, adding a key to a car in its app. `https://` only, up to 2048 characters; opened in a new tab. With `scan`, the page is for a phone and is also shown as a QR code |
+| `copy` | `{ label, text }` | no | Text the person puts somewhere else, shown with a Copy button and its line breaks kept: a public key for their website. Up to 4 KB |
+| `step` | integer ≥ 1 | no | Which of the manifest's setup steps this is. Shown in the setup flow instead of among the found devices: see "Setup steps" below |
+| `action` | slug | no | The action that finishes the setup step, drawn inside it |
+| `later` | `{ action, chosen? }` | no | The person may put the step off: `action` is the setup action that does it, and its label is the button's. `chosen` once they did |
+| `alternative` | bool | no | This is one of several ways to do its setup step. The person picks one of the step's items that say so, by `name`, and only that one is shown |
+| `unavailable` | string | no | Why the person cannot pick this `alternative` now. It is shown, turned off, with this text as its tooltip |
 
 Waiting items are **not** devices in the registry. Nothing is known about them beyond what they
 announced, and a device with no entities that can't do anything is worse to show than a clear
 "found, needs a key".
+
+**Setup steps.** A cloud protocol's setup (connect an app, put a key on a website, sign in) is one
+flow in the extension's settings window. The manifest lists the steps' titles in order (`setup`,
+[extensions.md](extensions.md) §6.1), and the first is always the settings form. The protocol
+says which step is to be done now: a waiting item with its number as `step`, keyed by the account
+or by the device that the step is for. It sends only that step, and the next one when that is
+done. An item with a `step` is shown in the flow only, not among the found devices; "+ Add device"
+links to the flow until it is finished.
+
+A step that the extension can do without has `later`. After the person puts it off, the protocol
+keeps sending the item, with `chosen`. The step then does not hold setup up. The flow shows it as
+"Later", with a button that opens it again.
+
+A step that can be done in more than one way is sent as one item for each way, with `alternative` and
+its own `unique_id`. An item of the same step without `alternative` is shown above them and says what
+the step is for. Nothing is picked for the person. A way that is not possible now has `unavailable`.
+
+What finishes a step is in the step: a `link`, text to `copy`, and `action`, the id of one of its
+actions with `place = "setup"`. A step with none of the three is one the protocol does itself, and
+is shown as busy. Setup is done when no item has a `step` and the protocol offers at least one
+action, so a protocol sends its waiting items before its available actions.
 
 **Secrets.** `secret.path` is a list of table keys inside the protocol's own table in
 `secrets.toml`, e.g. `["keys", "00:11:22:33:44:55"]`. The UI can take a secret for any
@@ -893,7 +995,9 @@ new state is confirmed; that comes as a state report):
   - `unavailable`: the device can't be reached right now;
   - `failed`: the device or service refused or failed, e.g. the cloud API returned an error.
 
-The core adds `timeout` when there's no reply within 10 seconds. Errors go back to whoever made
+The core adds `timeout` when there's no reply within 10 seconds, or within the protocol's
+`answer_within_seconds` (1–120) when its manifest sets one: Tesla's car has to wake before it
+hears a command, which takes up to a minute. Errors go back to whoever made
 the call (the UI, the CLI, a rule's trace).
 
 ## 8. What the core checks

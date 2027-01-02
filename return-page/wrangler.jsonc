@@ -1,0 +1,11 @@
+{
+  // The page that sends a person back to their own Irori after they sign in to a service. Static
+  // files only: no code runs on the server, and nothing is stored.
+  "name": "irori-return-page",
+  "compatibility_date": "2026-12-30",
+  "workers_dev": false,
+  "preview_urls": false,
+  // Every address gives index.html: /irori/tesla, and the next extension's.
+  "assets": { "directory": "./public", "not_found_handling": "single-page-application" },
+  "routes": [{ "pattern": "my.irori-os.com", "custom_domain": true }]
+}
