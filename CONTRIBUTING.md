@@ -207,6 +207,37 @@ extras/        irori-assist (providers and prompts; the control plane is in the 
 xtask/         repository automation (`cargo xtask …`)
 ```
 
+## Listing an extension from another author
+
+[extensions/community.toml](extensions/community.toml) lists extensions that are not official, for
+the Extensions page to show. **The review is the protection:** Irori does not limit an extension to
+the access it declares, so an extension can do anything Irori can.
+
+Irori reads the list from `main`. A merged change is in use within a day, and a package is never
+installed without checking the current list first.
+
+A pull request adds or changes one entry and nothing else. The fields are in
+[docs/specs/extensions.md](docs/specs/extensions.md) §3.1. To try the entry first, start Irori with
+`IRORI_COMMUNITY_LIST=<your file>`. The reviewer checks that:
+
+- the repository is public, holds the source of this version, and has the licence the entry says;
+- the code of this version does what its description says, and nothing harmful, and the libraries it
+  uses are known ones. A new version needs a new review, of what changed since the last one;
+- the packages are on the releases page and are built from that source by a public build, and each
+  SHA-256 and size is that package's;
+- `permissions` is the whole `[permissions]` table of the manifest, with every field of it (`api`,
+  `lan`, `bluetooth`, `network`, `serial`, `host_fs`, `host_shell`, `expose`), and the extension
+  needs each one for what it does. `$CONFIG` in `host_fs` includes the saved passwords;
+- `without_sign_in` has the `webhook` and the `public_file` of the manifest's
+  `[[contributes.protocol]]`, if it has them, and the code checks the token of every webhook message;
+- the id and the name are not those of an official extension or of a part of Irori, or easy to mistake
+  for one;
+- the person who opened the pull request is the author, or has the author's agreement.
+
+A review can miss a bug or a harmful library, and the page tells people to install only extensions
+whose author they trust. An entry whose extension turns out to be harmful, or is no longer available,
+is removed. That stops new installs. It does not uninstall the extension from a home that has it.
+
 ## AI-assisted work
 
 AI-assisted contributions are welcome. You remain the author and bear the responsibility of the change. Large amounts of

@@ -209,7 +209,11 @@ async fn run(mut ctx: ProtocolContext) -> Result<(), ProtocolError> {
         looked = Some(Instant::now());
         tokio::spawn(async move {
             // Read by `extension_updates::offered_now` the next time the extensions are synced.
-            if let Err(why) = crate::extension_index::refresh().await {
+            let (index, list) = tokio::join!(
+                crate::extension_index::refresh(),
+                crate::community::refresh()
+            );
+            for why in [index, list].into_iter().filter_map(Result::err) {
                 tracing::info!("{why}");
             }
             let _ = heard
