@@ -1,7 +1,11 @@
-//! Serving over https (`--tls`, `docs/specs/config.md` §3.5).
+//! Serving over https, and both https and http on one port (`docs/specs/config.md` §3.5).
 //!
 //! A home that asks who is there sends a password and then a cookie with every request. On
-//! plain http anything on the same network can read both. With `--tls` they travel encrypted.
+//! plain http anything on the same network can read both. Over https they travel encrypted.
+//!
+//! Irori answers both on the same port, told apart by the first byte a client sends. Browsers go
+//! on using the address they know, without a warning about a certificate. The Android app uses
+//! https, and knows the certificate by its fingerprint. With `--tls` only https is answered.
 //!
 //! The certificate is `tls/cert.pem` and `tls/key.pem` in the data directory. If they aren't
 //! there, Irori makes its own the first time and keeps it. A certificate a home makes for
@@ -24,6 +28,7 @@ use tokio_rustls::TlsAcceptor;
 use tokio_rustls::rustls::ServerConfig;
 use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use tokio_rustls::server::TlsStream;
+use tokio_util::either::Either;
 
 /// How long a client has to finish saying hello.
 const HANDSHAKE: Duration = Duration::from_secs(10);
@@ -117,8 +122,8 @@ pub fn config(data: &Path, bind: SocketAddr) -> anyhow::Result<Arc<ServerConfig>
         make(&cert_path, &key_path, bind)?;
         tracing::info!(
             cert = %cert_path.display(),
-            "made a certificate for this machine; a browser will ask about it once, because \
-             nobody but this home has vouched for it"
+            "made a certificate for this machine; a browser that opens the https address will \
+             ask about it once, because nobody but this home has vouched for it"
         );
     }
     let read = |path: &Path| {
@@ -163,17 +168,33 @@ pub fn fingerprint(data: &Path) -> anyhow::Result<String> {
     Ok(bytes.join(":"))
 }
 
-/// A listener whose connections arrive with the TLS handshake already done.
+/// What answers on the port.
+#[derive(Clone)]
+pub enum Speaks {
+    /// Plain http only: there is no certificate to use.
+    Http,
+    /// Https only (`--tls`).
+    Https(Arc<ServerConfig>),
+    /// Whichever the client starts with.
+    Both(Arc<ServerConfig>),
+}
+
+/// A connection ready for requests: a plain one, or one whose handshake is done.
+type Ready = Either<TcpStream, TlsStream<TcpStream>>;
+
+/// The first byte of a TLS handshake. No http request starts with it.
+const TLS_HELLO: u8 = 0x16;
+
+/// Irori's listener, whose connections arrive ready for requests.
 #[derive(Debug)]
-pub struct TlsListener {
-    ready: mpsc::Receiver<(TlsStream<TcpStream>, SocketAddr)>,
+pub struct Listener {
+    ready: mpsc::Receiver<(Ready, SocketAddr)>,
     local: SocketAddr,
 }
 
-impl TlsListener {
-    pub fn new(listener: TcpListener, config: Arc<ServerConfig>) -> std::io::Result<Self> {
+impl Listener {
+    pub fn new(listener: TcpListener, speaks: Speaks) -> std::io::Result<Self> {
         let local = listener.local_addr()?;
-        let acceptor = TlsAcceptor::from(config);
         let (tx, ready) = mpsc::channel(WAITING);
         tokio::spawn(async move {
             loop {
@@ -189,13 +210,9 @@ impl TlsListener {
                 if tx.is_closed() {
                     return;
                 }
-                let (acceptor, done) = (acceptor.clone(), tx.clone());
+                let (speaks, done) = (speaks.clone(), tx.clone());
                 tokio::spawn(async move {
-                    // A handshake that fails is somebody speaking plain http to an https
-                    // port, or a browser turning the certificate down: not worth a log line each.
-                    if let Ok(Ok(stream)) =
-                        tokio::time::timeout(HANDSHAKE, acceptor.accept(stream)).await
-                    {
+                    if let Some(stream) = greet(stream, speaks).await {
                         let _ = done.send((stream, from)).await;
                     }
                 });
@@ -205,8 +222,32 @@ impl TlsListener {
     }
 }
 
-impl axum::serve::Listener for TlsListener {
-    type Io = TlsStream<TcpStream>;
+/// Finds out what the client speaks, and does the handshake if that is TLS.
+async fn greet(stream: TcpStream, speaks: Speaks) -> Option<Ready> {
+    let config = match speaks {
+        Speaks::Http => return Some(Either::Left(stream)),
+        Speaks::Https(config) => config,
+        Speaks::Both(config) => {
+            let mut first = [0u8; 1];
+            match tokio::time::timeout(HANDSHAKE, stream.peek(&mut first)).await {
+                Ok(Ok(1)) if first[0] == TLS_HELLO => config,
+                // Closed before it said anything.
+                Ok(Ok(0) | Err(_)) => return None,
+                // Plain http, or a browser that opened a connection to have one ready.
+                Ok(Ok(_)) | Err(_) => return Some(Either::Left(stream)),
+            }
+        }
+    };
+    // A handshake that fails is somebody speaking plain http to an https port, or a browser
+    // turning the certificate down: not worth a log line each.
+    match tokio::time::timeout(HANDSHAKE, TlsAcceptor::from(config).accept(stream)).await {
+        Ok(Ok(stream)) => Some(Either::Right(stream)),
+        _ => None,
+    }
+}
+
+impl axum::serve::Listener for Listener {
+    type Io = Ready;
     type Addr = SocketAddr;
 
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
@@ -222,23 +263,14 @@ impl axum::serve::Listener for TlsListener {
     }
 }
 
-/// Where a request came from, whichever way it was served. One type for both listeners, so
-/// what reads it (`server/auth.rs`) doesn't care which.
+/// Where a request came from, whichever way it was served.
 #[derive(Debug, Clone, Copy)]
 pub struct ClientAddr(pub SocketAddr);
 
-impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, TcpListener>>
+impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, Listener>>
     for ClientAddr
 {
-    fn connect_info(stream: axum::serve::IncomingStream<'_, TcpListener>) -> Self {
-        Self(*stream.remote_addr())
-    }
-}
-
-impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, TlsListener>>
-    for ClientAddr
-{
-    fn connect_info(stream: axum::serve::IncomingStream<'_, TlsListener>) -> Self {
+    fn connect_info(stream: axum::serve::IncomingStream<'_, Listener>) -> Self {
         Self(*stream.remote_addr())
     }
 }
@@ -309,5 +341,61 @@ mod tests {
         let names = names(SocketAddr::from(([192, 168, 1, 20], 8480)));
         assert!(names.contains(&"localhost".to_owned()));
         assert!(names.contains(&"192.168.1.20".to_owned()));
+    }
+
+    /// Serves one page on loopback, and answers where.
+    async fn serve(dir: &Path, speaks: fn(Arc<ServerConfig>) -> Speaks) -> anyhow::Result<u16> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let speaks = speaks(config(dir, listener.local_addr()?)?);
+        let who = |axum::extract::ConnectInfo(ClientAddr(from)): axum::extract::ConnectInfo<
+            ClientAddr,
+        >| async move { from.ip().to_string() };
+        let app = axum::Router::new()
+            .route("/", axum::routing::get(who))
+            .into_make_service_with_connect_info::<ClientAddr>();
+        let listener = Listener::new(listener, speaks)?;
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        Ok(port)
+    }
+
+    /// Asks as the app does: it trusts this home's certificate and no other.
+    async fn ask(dir: &Path, url: String) -> anyhow::Result<String> {
+        let cert = reqwest::Certificate::from_pem(&std::fs::read(files(dir).0)?)?;
+        let client = reqwest::Client::builder()
+            .tls_built_in_root_certs(false)
+            .add_root_certificate(cert)
+            .build()?;
+        Ok(client.get(url).send().await?.text().await?)
+    }
+
+    #[tokio::test]
+    async fn one_port_answers_http_and_https() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let port = serve(dir.path(), Speaks::Both).await?;
+        // One that says nothing holds nobody up.
+        let _silent = TcpStream::connect(("127.0.0.1", port)).await?;
+        for scheme in ["http", "https", "http"] {
+            let said = ask(dir.path(), format!("{scheme}://127.0.0.1:{port}/")).await?;
+            assert_eq!(said, "127.0.0.1", "{scheme}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn with_tls_asked_for_plain_http_is_not_answered() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let port = serve(dir.path(), Speaks::Https).await?;
+        assert!(
+            ask(dir.path(), format!("https://127.0.0.1:{port}/"))
+                .await
+                .is_ok()
+        );
+        assert!(
+            ask(dir.path(), format!("http://127.0.0.1:{port}/"))
+                .await
+                .is_err()
+        );
+        Ok(())
     }
 }

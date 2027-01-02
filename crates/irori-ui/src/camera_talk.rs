@@ -27,8 +27,8 @@ enum Standing {
 fn told(reason: &str) -> String {
     match reason {
         "insecure" => {
-            "Talk requires Irori on https (start it with --tls), or this page opened on the \
-             computer that runs Irori"
+            "Talk requires this page over https. Open the same address with https:// instead of \
+             http://, or open it on the computer that runs Irori"
                 .to_owned()
         }
         "blocked" => "The browser denied access to the microphone".to_owned(),

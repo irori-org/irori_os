@@ -80,9 +80,10 @@ pub enum Command {
             default_missing_value = "true"
         )]
         allow_unauthenticated_lan: Option<bool>,
-        /// Serve over https, so passwords and sign-ins travel encrypted. Uses tls/cert.pem and
-        /// tls/key.pem in the data directory, and makes its own certificate the first time if
-        /// they aren't there (a browser asks about that one once). Also `[server] tls`.
+        /// Answer https only, so passwords and sign-ins always travel encrypted. Without it, the
+        /// same port answers http and https. Uses tls/cert.pem and tls/key.pem in the data
+        /// directory, and makes its own certificate the first time if they aren't there (a
+        /// browser asks about that one once). Also `[server] tls`.
         #[arg(long, env = "IRORI_TLS", num_args = 0..=1, default_missing_value = "true")]
         tls: Option<bool>,
         /// How much to log: error, warn, info, debug, or trace. `debug` shows every device and

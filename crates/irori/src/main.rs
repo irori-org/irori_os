@@ -248,14 +248,24 @@ fn serve(config: PathBuf, flags: Flags) -> anyhow::Result<()> {
             let cli_url = CliUrlGuard {
                 path: data.join("cli.url"),
             };
-            // Read, or made, before anything is served: a certificate that can't be used is a
-            // reason not to start, not a reason to quietly serve in the clear.
-            let tls_config = if tls {
-                Some(tls::config(&data, address)?)
-            } else {
-                None
+            // Read, or made, before anything is served. With https asked for, a certificate that
+            // can't be used is a reason not to start, not a reason to quietly serve in the clear.
+            // Otherwise only the phone app goes without.
+            let certificate = tls::config(&data, address)
+                .and_then(|config| Ok((config, tls::fingerprint(&data)?)));
+            let (speaks, fingerprint) = match certificate {
+                Ok((config, print)) if tls => (tls::Speaks::Https(config), Some(print)),
+                Ok((config, print)) => (tls::Speaks::Both(config), Some(print)),
+                Err(error) if tls => return Err(error),
+                Err(error) => {
+                    tracing::warn!(
+                        error = format!("{error:#}"),
+                        "no usable certificate: serving http only, so the phone app can't \
+                         connect at home"
+                    );
+                    (tls::Speaks::Http, None)
+                }
             };
-            let fingerprint = tls.then(|| tls::fingerprint(&data)).transpose()?;
             server::serve_cookies_over_tls(tls);
             server::allow_terminal(store.irori().server.terminal.unwrap_or_default());
             banner::print(address, tls);
@@ -268,8 +278,8 @@ fn serve(config: PathBuf, flags: Flags) -> anyhow::Result<()> {
                 );
                 if !tls {
                     tracing::warn!(
-                        "serving plain http: passwords and sign-ins can be read by anything on \
-                         the network. Start with --tls to encrypt them"
+                        "answering plain http: passwords and sign-ins sent over it can be read by \
+                         anything on the network. Start with --tls to answer https only"
                     );
                 }
             }
@@ -374,19 +384,10 @@ fn serve(config: PathBuf, flags: Flags) -> anyhow::Result<()> {
             };
             let app =
                 server::router(state).into_make_service_with_connect_info::<tls::ClientAddr>();
-            let served = match tls_config {
-                Some(config) => {
-                    axum::serve(tls::TlsListener::new(listener, config)?, app)
-                        .with_graceful_shutdown(told_to_stop)
-                        .await
-                }
-                None => {
-                    axum::serve(listener, app)
-                        .with_graceful_shutdown(told_to_stop)
-                        .await
-                }
-            }
-            .context("server error");
+            let served = axum::serve(tls::Listener::new(listener, speaks)?, app)
+                .with_graceful_shutdown(told_to_stop)
+                .await
+                .context("server error");
             // Give every extension its chance to stop cleanly, even if the server failed.
             host.shutdown().await;
             // What the home keeps of itself waits a moment to be written; write it now.

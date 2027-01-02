@@ -93,7 +93,7 @@ irori run --bind 0.0.0.0:8480 --allow-unauthenticated-lan --tls
 ```
 
 `--allow-unauthenticated-lan` says you accept that the home is open to whoever has the code
-until the owner is set up. `--tls` serves https, so the password travels encrypted: Irori makes
+until the owner is set up. `--tls` answers https only, so the password travels encrypted: Irori makes
 its own certificate the first time (your browser asks about it once), or uses `tls/cert.pem`
 and `tls/key.pem` from the data directory.
 

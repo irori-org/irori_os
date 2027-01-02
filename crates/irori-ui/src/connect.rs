@@ -26,7 +26,10 @@ fn address(typed: &str) -> Result<String, &'static str> {
     }
     let rest = match typed.split_once("://") {
         Some(("https", rest)) => rest,
-        Some(("http", _)) => return Err("The app connects over https only."),
+        // Copied from the browser: Irori answers https on the same port. Without a port it is 80,
+        // where nothing answers https.
+        Some(("http", rest)) if has_port(rest) => rest,
+        Some(("http", _)) => return Err("Enter the port too, for example 192.168.1.20:8480."),
         Some(_) => return Err(INVALID),
         None => &typed,
     };
@@ -47,6 +50,14 @@ fn address(typed: &str) -> Result<String, &'static str> {
         },
         Some(_) => Err(INVALID),
     }
+}
+
+/// Whether an address without its scheme names a port.
+fn has_port(rest: &str) -> bool {
+    let place = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    place
+        .rsplit_once(':')
+        .is_some_and(|(_, port)| !port.is_empty() && !port.ends_with(']'))
 }
 
 fn is_host(host: &str) -> bool {
@@ -274,8 +285,6 @@ pub fn Section() -> impl IntoView {
                 }).into_any();
             };
             let https = found.https;
-            // With no way in from outside yet, home is a choice of its own, and it needs https.
-            let choice = !https && found.outside.is_none() && !found.outside_unknown;
             const FOUND: &str = "Found by Irori. Change it if the phone uses another address.";
             view! {
                 <form
@@ -285,26 +294,6 @@ pub fn Section() -> impl IntoView {
                         make();
                     }
                 >
-                    {choice.then(|| view! {
-                        <div class="phone-connect-way">
-                            <h4>"Only at home"</h4>
-                            <p class="muted small">
-                                "The app connects over https only, and this Irori does not serve \
-                                 it. Stop Irori, add these options to the command that starts it, \
-                                 and open this page again:"
-                            </p>
-                            <code>
-                                <span>"--tls"</span> " "
-                                <span>"--bind 0.0.0.0:8480"</span> " "
-                                <span>"--allow-unauthenticated-lan"</span>
-                            </code>
-                            <p class="muted small">
-                                "The browser then warns once about the certificate, because Irori \
-                                 made it itself."
-                            </p>
-                        </div>
-                        <h4>"At home and away"</h4>
-                    })}
                     {https.then(|| field(
                         "Home address",
                         if found.home.is_some() {
@@ -333,18 +322,15 @@ pub fn Section() -> impl IntoView {
                         },
                         outside,
                     )}
-                    {(!choice).then(|| view! {
-                        <p class="muted small">
-                            {if https {
-                                "With both addresses, the app uses the home address when it \
-                                 answers and the outside address when it does not. One is enough."
-                            } else {
-                                "The phone uses the outside address at home too. To let it connect \
-                                 directly at home, start Irori with --tls, and change the address \
-                                 of Irori in the tunnel's settings to https."
-                            }}
-                        </p>
-                    })}
+                    <p class="muted small">
+                        {if https {
+                            "One address is enough. With both, the app uses the home address when it \
+                             answers and the outside address when it does not."
+                        } else {
+                            "The home address is not available, because Irori has no usable \
+                             certificate. The system log says why."
+                        }}
+                    </p>
                     {move || ready.get().err().filter(|_| !empty()).map(|why| view! {
                         <p class="why">{why}</p>
                     })}
@@ -405,6 +391,8 @@ mod tests {
         for (typed, written) in [
             ("HTTPS://Home.Example.com/settings", "home.example.com"),
             ("home.example.com:443", "home.example.com"),
+            ("http://192.168.1.20:8480/devices", "192.168.1.20:8480"),
+            ("http://[fd00::1]:8480", "[fd00::1]:8480"),
             ("192.168.1.20:08480", "192.168.1.20:8480"),
             ("[FD00::1]:8480", "[fd00::1]:8480"),
             ("[fd00::1]", "[fd00::1]"),
@@ -420,6 +408,7 @@ mod tests {
         for (home, outside) in [
             ("", " "),
             ("http://192.168.1.20", ""),
+            ("http://[fd00::1]", ""),
             ("a b", ""),
             ("a\nb", ""),
             ("me@home", ""),

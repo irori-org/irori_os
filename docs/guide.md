@@ -78,18 +78,20 @@ its own icon:
 The icon opens the Devices list.
 
 An iPhone opens it full screen. Android opens it full screen only over https with a certificate
-the phone trusts. The one Irori makes itself with `--tls` is not trusted by a phone, so there
+the phone trusts. The one Irori makes itself is not trusted by a phone, so there
 Android saves a shortcut that opens in the browser.
 
 A dashboard's own full-screen page (`?kiosk`) can be added too: the shortcut opens that
 dashboard.
 
 **The Irori app for Android** uses the home address at home and the outside address elsewhere. It
-is a test build for now ([how to install it](../android/README.md)). To use the home address, Irori
-must run with `--tls`; without it, the app uses the outside address everywhere. To connect the app,
-open **Settings → Phone app** on another screen. It fills in the addresses Irori knows, and **Show QR
-code** is available once there is at least one. Scan the code with the app. It also signs you in, so
-do not share the code: it works once, for five minutes.
+is a test build for now ([how to install it](../android/README.md)). One address is enough.
+At home, the app connects over https to the same port the browser uses, and knows Irori by its
+certificate, so there is nothing to turn on. Irori must listen on the home network (`--bind
+0.0.0.0:8480 --allow-unauthenticated-lan`). To connect the app, open **Settings → Phone app** on
+another screen. It fills in the addresses Irori knows, and **Show QR code** is available once there
+is at least one. Scan the code with the app. It also signs you in, so do not share the code: it
+works once, for five minutes.
 
 ## Devices, rooms and extensions
 

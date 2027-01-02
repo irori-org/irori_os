@@ -363,19 +363,25 @@ setting. Setting `bind_fallback` equal to `bind` locks the port: Irori tries onl
 loudly if it's taken, never stepping — the way to keep a fixed published and health-checked port
 (e.g. the dev container) on the address everything expects.
 
-`tls` (also `--tls`, `IRORI_TLS`) serves https, so the password and the session cookie travel
-encrypted and the cookie is marked for https only. It is off unless asked for. The certificate
-is `tls/cert.pem` with its key `tls/key.pem` in the data directory:
+Irori answers http and https on the same port, told apart by the first byte a client sends. Nothing
+is redirected, so a browser keeps the address it uses and sees no warning, and a tunnel or a script
+on the same machine can keep using http. The Android app uses https: it knows the certificate from
+the QR code (§3.10), and sends nothing to a device that shows another one.
+
+`tls` (also `--tls`, `IRORI_TLS`) answers https only, so the password and the session cookie always
+travel encrypted and the cookie is marked for https only. It is off unless asked for. The
+certificate is `tls/cert.pem` with its key `tls/key.pem` in the data directory:
 
 - If neither is there, Irori makes its own the first time, for this machine's names and
   addresses, and keeps it. No browser has heard of a certificate a home makes for itself, so the
   browser warns once and asks to be told it is fine. What travels is encrypted either way.
 - A certificate a browser does trust (from a private CA, or a DNS-validated one) goes in the same
-  two files and is used as it is. A certificate that can't be read, or a key that doesn't go
-  with it, stops Irori from starting and says which file; it never falls back to plain http.
+  two files and is used as it is. With `tls`, a certificate that can't be read, or a key that
+  doesn't go with it, stops Irori from starting and says which file; it never falls back to plain
+  http. Without `tls`, Irori says so in its log and answers http only.
 
-Without `tls`, a home reached over the network sends passwords in the clear, and Irori says so
-in its log when it starts.
+Without `tls`, a browser that uses http over the network sends passwords in the clear, and Irori
+says so in its log when it starts.
 
 `log_level` decides how much Irori says, and it is read once at startup: a quiet instance has less
 in its log to read, including in the log window on the Settings page, which shows the same lines

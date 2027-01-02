@@ -154,7 +154,8 @@ is an address to put in the QR code, because a code lasts five minutes.
   "home": "192.168.1.20:8480", "outside": "home.example.com", "outside_unknown": false }
 ```
 
-`fingerprint` is the SHA-256 of the certificate Irori serves, `null` without `--tls`. `home` and
+`fingerprint` is the SHA-256 of the certificate Irori serves, `null` when it has no usable one (then
+`https` is `false`). `home` and
 `outside` are suggestions, `null` when Irori doesn't know: `home` is the address the browser uses, or
 the machine's own when that one is `localhost`; `outside` is the address the browser came through a
 tunnel by, or the one the tunnel's extension reports once its device is added (until then
