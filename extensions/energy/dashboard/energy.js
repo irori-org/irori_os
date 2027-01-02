@@ -539,6 +539,18 @@ function gaps(total) {
   return all;
 }
 
+/**
+ * The same for the solar part. All of it is about where energy went, so an hour that doesn't add up
+ * is left out of every figure there, also of solar and export, which the totals above include.
+ */
+function solarGaps(total) {
+  const all = gaps({ ...total, disagree: 0 });
+  if (total.disagree) {
+    all.push(`In ${plural(total.disagree, "hour")} the readings do not fit together. This section does not include ${total.disagree === 1 ? "it" : "them"}.`);
+  }
+  return all;
+}
+
 let drawing = 0;
 async function drawTotals() {
   const turn = ++drawing;
@@ -714,7 +726,8 @@ async function drawSolar() {
       ? `No solar was recorded in ${title}.`
       : has("E")
         ? `In ${title}, ${percent(kept)} of the solar was not exported: ${list(how)}. ${num(t.Es)} kWh was exported.`
-        : `In ${title}, ${num(t.S)} kWh of solar was made.`;
+        : `In ${title}, ${num(t.of.S)} kWh of solar was made.`;
+  $("solar-gaps").innerHTML = solarGaps(t).map((text) => `<li>${esc(text)}</li>`).join("");
 
   let groups;
   if (by === "Hour") {
