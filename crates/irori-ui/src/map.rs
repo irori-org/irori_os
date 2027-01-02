@@ -254,8 +254,8 @@ pub fn Map(
                 </p>
             })}
             <div class="map-zoom" on:pointerdown=|event: ev::PointerEvent| event.stop_propagation()>
-                <button type="button" aria-label="Zoom in" on:click=move |_| zoom(1.0)>"+"</button>
                 <button type="button" aria-label="Zoom out" on:click=move |_| zoom(-1.0)>"−"</button>
+                <button type="button" aria-label="Zoom in" on:click=move |_| zoom(1.0)>"+"</button>
             </div>
         </div>
     }

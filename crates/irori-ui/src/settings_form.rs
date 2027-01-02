@@ -895,11 +895,11 @@ pub fn SettingsForm(
                     }
                 })}
             <div class="settings-form-actions">
-                <button type="submit" class="add" disabled=move || saving.get()>
-                    {move || if saving.get() { "Saving…" } else { "Save" }}
-                </button>
                 <button type="button" on:click=move |_| on_close.run(())>
                     "Cancel"
+                </button>
+                <button type="submit" class="primary" disabled=move || saving.get()>
+                    {move || if saving.get() { "Saving…" } else { "Save" }}
                 </button>
             </div>
         </form>

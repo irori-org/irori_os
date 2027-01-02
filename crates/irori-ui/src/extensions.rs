@@ -250,7 +250,7 @@ pub fn Extensions() -> impl IntoView {
         {move || {
             let entries = visible.get();
             if entries.is_empty() {
-                view! { <p class="muted">"No extensions match."</p> }.into_any()
+                view! { <p class="muted">"No results."</p> }.into_any()
             } else {
                 let (official, others): (Vec<_>, Vec<_>) =
                     entries.into_iter().partition(is_among_official);
@@ -550,17 +550,16 @@ pub fn Extensions() -> impl IntoView {
                     {new.permissions.as_ref().map(asks_for)}
                     {new.without_sign_in.as_ref().map(opens)}
                     <p>{format!("{verb} it only if that is what you want.")}</p>
-                    <div class="ext-actions">
+                    <div class="confirm-actions">
                         <button
                             type="button"
-                            class="danger"
                             on:click=move |_| confirm_install.set(None)
                         >
                             "Cancel"
                         </button>
                         <button
                             type="button"
-                            class="add solid"
+                            class="primary"
                             on:click=move |_| {
                                 confirm_install.set(None);
                                 act(id_install.clone(), what, busy, watch, trouble, approves, updating);
@@ -984,7 +983,7 @@ fn origin_of(of: &Replacement) -> impl IntoView + use<> {
         <dl class="facts ext-origin">
             <dt>"Author"</dt>
             <dd>{given(&of.author)}</dd>
-            <dt>"Licence"</dt>
+            <dt>"License"</dt>
             <dd>{given(&of.license)}</dd>
             <dt>"Source"</dt>
             <dd>{link(&of.source)}</dd>

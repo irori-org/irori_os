@@ -134,7 +134,7 @@ fn Forget(device: GoneDevice, #[prop(into)] on_close: Callback<()>) -> impl Into
                     <button type="button" on:click=move |_| on_close.run(())>"Cancel"</button>
                     <button
                         type="button"
-                        class="danger-button"
+                        class="danger-solid"
                         disabled=busy
                         on:click=forget
                     >

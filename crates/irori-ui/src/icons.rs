@@ -9,7 +9,6 @@ use leptos::prelude::*;
 pub enum Icon {
     /// The handle on something that can be dragged.
     Grip,
-    Add,
     Edit,
     Remove,
     // The sections of Settings.
@@ -330,7 +329,6 @@ fn drawing(icon: Icon) -> &'static str {
             r#"<circle cx="15" cy="12" r="1.7"/><circle cx="9" cy="18" r="1.7"/>"#,
             r#"<circle cx="15" cy="18" r="1.7"/></g>"#,
         ),
-        Icon::Add => r#"<path d="M12 5v14M5 12h14"/>"#,
         Icon::Edit => {
             r#"<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>"#
         }

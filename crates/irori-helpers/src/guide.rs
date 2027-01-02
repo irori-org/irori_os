@@ -149,9 +149,9 @@ pub const GUIDE: &[Guide] = &[
     },
     Guide {
         table: "mould_risk",
-        what: "How damp the coldest spot of an outside wall is, in %, from the room's temperature and humidity and the temperature outside: sensor.<id>. From about 70 % mould can grow; at 100 % water condenses. Home Assistant's mould indicator.",
+        what: "How damp the coldest spot of an outside wall is, in %, from the room's temperature and humidity and the temperature outside: sensor.<id>. From about 70 % mold can grow; at 100 % water condenses. Home Assistant's mold indicator.",
         settings: "indoor_temperature, indoor_humidity, outdoor_temperature (entity ids of sensors or numbers, temperatures in °C), calibration_factor (1 or more: the room's difference from outside divided by the coldest spot's, measured once on a cold day)",
-        example: r#"{"name": "Bedroom wall mould risk", "indoor_temperature": "sensor.bedroom_temperature", "indoor_humidity": "sensor.bedroom_humidity", "outdoor_temperature": "sensor.outside_temperature", "calibration_factor": 2.0}"#,
+        example: r#"{"name": "Bedroom wall mold risk", "indoor_temperature": "sensor.bedroom_temperature", "indoor_humidity": "sensor.bedroom_humidity", "outdoor_temperature": "sensor.outside_temperature", "calibration_factor": 2.0}"#,
     },
     Guide {
         table: "room_thermostats",

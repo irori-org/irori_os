@@ -14494,7 +14494,7 @@ mod tests {
             assert!(asked.contains("the port was taken"), "{asked}");
             assert!(!asked.contains("irori is ready"), "{asked}");
             assert!(asked.contains("read_logs"), "{asked}");
-            assert!(asked.contains("Floors and areas"), "{asked}");
+            assert!(asked.contains("Floors and rooms"), "{asked}");
             assert!(!asked.contains("sk-test-key-should-not-leak"), "{asked}");
             // A device's chat is offered no way into the log.
             events(&server, "device:nothing", "Anything wrong?").await?;
@@ -14509,7 +14509,7 @@ mod tests {
             let asked = seen.lock().expect("the lock").clone();
             assert!(asked.contains("This is the person's home"), "{asked}");
             assert!(asked.contains("the port was taken"), "{asked}");
-            assert!(asked.contains("Floors and areas"), "{asked}");
+            assert!(asked.contains("Floors and rooms"), "{asked}");
             assert!(asked.contains("Automations, each with its id"), "{asked}");
             // No Automations extension runs here, and the model is told so, not left guessing.
             assert!(

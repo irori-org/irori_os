@@ -750,7 +750,7 @@ pub fn LogView(
                 }}
                 {move || {
                     let nothing = !rows.with(Vec::is_empty) && shown.with(Vec::is_empty);
-                    nothing.then(|| view! { <p class="muted log-quiet">"No lines match."</p> })
+                    nothing.then(|| view! { <p class="muted log-quiet">"No results."</p> })
                 }}
                 // One row per line, keyed so a row stays put as newer lines arrive and older ones
                 // fall off the top. Every part is a real element holding the real text: nothing

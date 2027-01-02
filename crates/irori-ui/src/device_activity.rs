@@ -484,14 +484,25 @@ fn row(
     view! { <li class="happened-row">{words}</li> }
 }
 
+/// How long a folded group takes to open, and a little over (`--dur-layout`).
+const OPENS_IN: std::time::Duration = std::time::Duration::from_millis(300);
+
 /// Brings an entity's row into sight, opening the folded group it may be in.
 pub fn bring_into_sight(row: &web_sys::Element) {
-    if let Ok(Some(fold)) = row.closest("details") {
-        let _ = fold.set_attribute("open", "");
-    }
-    if let Some(row) = row.dyn_ref::<web_sys::HtmlElement>() {
+    let folded = row
+        .closest(".quiet-fold:not(.open)")
+        .ok()
+        .flatten()
+        .and_then(|fold| fold.query_selector(".quiet-fold-toggle").ok().flatten())
+        .and_then(|toggle| toggle.dyn_into::<web_sys::HtmlElement>().ok());
+    let Some(toggle) = folded else {
         row.scroll_into_view();
-    }
+        return;
+    };
+    toggle.click();
+    // The row has no height until its group has opened.
+    let row = row.clone();
+    set_timeout(move || row.scroll_into_view(), OPENS_IN);
 }
 
 #[cfg(test)]

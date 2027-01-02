@@ -187,9 +187,9 @@ pub fn CreateDashboard() -> impl IntoView {
         });
     };
     view! {
-        <button type="button" class="add create-dashboard" disabled=move || busy.get() on:click=create
+        <button type="button" class="adder" disabled=move || busy.get() on:click=create
             title="Start a new dashboard and describe it to the assistant">
-            <svg viewBox="0 0 24 24" aria-hidden="true" inner_html=BOARD_GLYPH></svg>
+            <span class="plus" aria-hidden="true">"+"</span>
             "Create dashboard"
         </button>
         {move || trouble.get().map(|why| view! { <span class="why" role="alert">{why}</span> })}
@@ -225,7 +225,7 @@ pub fn Dashboards() -> impl IntoView {
                 "Screens for a wall tablet, a phone or a computer, laid out any way you like. To \
                  make one, click Create dashboard and describe the screen: what it is for, and what \
                  it shows and controls. The assistant draws it, and you save it. A dashboard \
-                 reaches only the devices it names, and only in the rooms of the person who \
+                 reaches only the devices it names, and only in the rooms of the user who \
                  opens it."
             } else {
                 "Screens the owner of the home made and shared with you. Each one shows only \
@@ -337,8 +337,8 @@ fn described(entry: &DashboardEntry) -> String {
 fn shared_words(entry: &DashboardEntry) -> String {
     match entry.people.len() {
         0 => "Only you".to_owned(),
-        1 => "Shared with 1 person".to_owned(),
-        n => format!("Shared with {n} people"),
+        1 => "Shared with 1 user".to_owned(),
+        n => format!("Shared with {n} users"),
     }
 }
 
@@ -359,19 +359,7 @@ fn More(
         .map(|n| format!("/d/{id}?draft={n}"));
     let remove = {
         let id = id.clone();
-        let name = entry.name.clone();
-        move |_| {
-            let asked = if saved {
-                format!(
-                    "Delete the dashboard \"{name}\" and all of its versions? This cannot be undone."
-                )
-            } else {
-                format!("Delete the draft \"{name}\"? It was never saved.")
-            };
-            let confirmed = window().confirm_with_message(&asked).unwrap_or(false);
-            if !confirmed {
-                return;
-            }
+        Callback::new(move |()| {
             let id = id.clone();
             spawn_local(async move {
                 let done = if saved {
@@ -387,9 +375,26 @@ fn More(
                     Err(why) => trouble.set(Some(why)),
                 }
             });
-        }
+        })
     };
+    let asking = RwSignal::new(false);
+    let name = entry.name.clone();
     view! {
+        {move || asking.get().then(|| view! {
+            <crate::modal::Confirm
+                title=format!("Delete {name}?")
+                yes="Delete"
+                danger=true
+                on_yes=remove
+                on_close=move |()| asking.set(false)
+            >
+                <p>{if saved {
+                    "This deletes the dashboard and all of its versions. This cannot be undone."
+                } else {
+                    "This draft was never saved. This cannot be undone."
+                }}</p>
+            </crate::modal::Confirm>
+        })}
         <div class="ext-more">
             {owner.then(|| view! {
                 <p class="muted small">
@@ -412,7 +417,7 @@ fn More(
             {move || trouble.get().map(|why| view! { <p class="why" role="alert">{why}</p> })}
             {owner.then(|| view! {
                 <p>
-                    <button type="button" class="quiet-button danger" on:click=remove.clone()>
+                    <button type="button" class="quiet-button danger" on:click=move |_| asking.set(true)>
                         {if saved { "Delete dashboard" } else { "Delete draft" }}
                     </button>
                 </p>
@@ -946,18 +951,18 @@ pub fn DashboardPage() -> impl IntoView {
                             }}</span>
                             <button
                                 type="button"
-                                class="add"
-                                disabled=settling
-                                on:click=save.clone()
-                            >"Save"</button>
-                            <button
-                                type="button"
                                 class="quiet-button"
                                 disabled=settling
                                 on:click=discard.clone()
                             >
                                 "Discard"
                             </button>
+                            <button
+                                type="button"
+                                class="primary"
+                                disabled=settling
+                                on:click=save.clone()
+                            >"Save"</button>
                         </div>
                     })}
                     {move || trouble.get().map(|why| view! { <p class="banner" role="alert">{why}</p> })}
@@ -1296,10 +1301,8 @@ fn NameEditor(
             </fieldset>
             {move || trouble.get().map(|why| view! { <p class="banner" role="alert">{why}</p> })}
             <div class="name-editor-actions">
-                <button type="submit" class="add" disabled=move || busy.get()>"Save"</button>
-                <button type="button" class="quiet-button" on:click=move |_| done.run(false)>
-                    "Cancel"
-                </button>
+                <button type="button" on:click=move |_| done.run(false)>"Cancel"</button>
+                <button type="submit" class="primary" disabled=move || busy.get()>"Save"</button>
             </div>
         </form>
     }

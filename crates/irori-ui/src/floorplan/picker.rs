@@ -141,8 +141,8 @@ pub(super) fn DevicePicker(
             <input
                 type="search"
                 class="picker-search"
-                placeholder="Find by name, make or room"
-                aria-label="Find a device"
+                placeholder="Search by name, make or room"
+                aria-label="Search devices"
                 prop:value=move || needle.get()
                 on:input=move |event| needle.set(event_target_value(&event))
             />

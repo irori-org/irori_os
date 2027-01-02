@@ -172,10 +172,11 @@ pub fn Devices() -> impl IntoView {
                 view! {
                     <button
                         type="button"
-                        class="add"
+                        class="adder"
                         on:click=move |_| adding_helper.set(true)
                     >
-                        "+ Add helper"
+                        <span class="plus" aria-hidden="true">"+"</span>
+                        "Add helper"
                     </button>
                 }
                     .into_any()
@@ -184,8 +185,9 @@ pub fn Devices() -> impl IntoView {
                 // joins the home on its own, so the page shows the home and the button says how
                 // much is waiting to be looked at.
                 view! {
-                    <button type="button" class="add" on:click=move |_| adding.set(true)>
-                        "+ Add device"
+                    <button type="button" class="adder" on:click=move |_| adding.set(true)>
+                        <span class="plus" aria-hidden="true">"+"</span>
+                        "Add device"
                         {move || {
                             let found = found.get();
                             (found > 0).then(|| view! {
@@ -233,11 +235,11 @@ pub fn Devices() -> impl IntoView {
                 class="filter"
                 type="search"
                 placeholder=if showing.get() == Showing::Helpers {
-                    "Filter by name, id or kind"
+                    "Search by name, ID or kind"
                 } else {
-                    "Filter by name, id, area or make"
+                    "Search by name, ID, room or make"
                 }
-                aria-label="Filter"
+                aria-label="Search"
                 prop:value=filter
                 on:input:target=move |ev| filter.set(ev.target().value())
             />
@@ -428,7 +430,10 @@ pub(crate) fn helper_bits(entity: &Entity) -> Option<HelperBits> {
 
     // Removed after a second press, in the row: what goes is said where it is.
     let asking = RwSignal::new(false);
-    let remove = move |_| {
+    let remove = move |event: web_sys::MouseEvent| {
+        if !crate::modal::on_its_own(&event) {
+            return;
+        }
         let id = id.clone();
         spawn_local(async move {
             match crate::api::remove_helper(kind.table, &id).await {
@@ -459,10 +464,10 @@ pub(crate) fn helper_bits(entity: &Entity) -> Option<HelperBits> {
             </button>
             <span class="remove-ask" inert=move || (!asking.get()).then_some("")>
                 <span class="muted small">"Flows that read it will no longer find it."</span>
-                <button type="button" class="danger small-button" on:click=remove>"Remove"</button>
                 <button type="button" class="quiet-button" on:click=move |_| asking.set(false)>
-                    "Keep"
+                    "Cancel"
                 </button>
+                <button type="button" class="danger-solid" on:click=remove>"Remove"</button>
             </span>
         </span>
     }
@@ -2116,7 +2121,7 @@ pub(crate) fn ActionForm(
             })}
             <button
                 type="submit"
-                class="add"
+                class="primary"
                 hidden=move || scan.with(Option::is_some)
                 class:join-waiting=move || sending.get()
                 aria-busy=move || sending.get().to_string()

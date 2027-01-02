@@ -165,14 +165,14 @@ pub(crate) fn update_control(
                         "finishes. If another device on the same network is updating, this "
                         "update waits."
                     </p>
-                    <div class="ext-actions">
-                        <button type="button" class="danger" on:click=move |_| asking.set(false)>
+                    <div class="confirm-actions">
+                        <button type="button" on:click=move |_| asking.set(false)>
                             "Cancel"
                         </button>
-                        <button type="button" class="danger" on:click=move |_| skip("skip")>
+                        <button type="button" on:click=move |_| skip("skip")>
                             "Skip this version"
                         </button>
-                        <button type="button" class="add solid" on:click=move |_| install("install")>
+                        <button type="button" class="primary" on:click=move |_| install("install")>
                             "Update"
                         </button>
                     </div>

@@ -33,7 +33,7 @@ impl DevicesBy {
     pub fn label(self) -> &'static str {
         match self {
             DevicesBy::Protocol => "Protocol",
-            DevicesBy::Area => "Area",
+            DevicesBy::Area => "Room",
             DevicesBy::Make => "Make",
         }
     }
@@ -73,7 +73,7 @@ impl EntitiesBy {
     pub fn label(self) -> &'static str {
         match self {
             EntitiesBy::Device => "Device",
-            EntitiesBy::Area => "Area",
+            EntitiesBy::Area => "Room",
             EntitiesBy::Kind => "Kind",
             EntitiesBy::Protocol => "Protocol",
         }

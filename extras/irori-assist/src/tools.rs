@@ -111,7 +111,7 @@ const TOOLS: [Tool; 18] = [
     },
     Tool {
         name: "read_settings",
-        description: "Everything Irori's Settings page holds: the machine it runs on, the assistant's own configuration, floors and areas with the devices in each, extensions and their settings, and the newest warnings and errors.",
+        description: "Everything Irori's Settings page holds: the machine it runs on, the assistant's own configuration, floors and rooms with the devices in each, extensions and their settings, and the newest warnings and errors.",
         params: &[],
         offered: |scope, _| general(scope),
     },

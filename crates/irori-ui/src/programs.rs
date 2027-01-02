@@ -222,17 +222,17 @@ pub fn Section() -> impl IntoView {
                                 view! {
                                     <span class="token-sure">
                                         <span class="muted small">"It stops working at once."</span>
-                                        <button type="button" class="press danger"
-                                            on:click=move |_| revoke(sure.clone())>
-                                            "Revoke"
-                                        </button>
                                         <button type="button" class="press"
                                             on:click=move |_| {
                                                 if revoking.get_untracked().as_ref() == Some(&keep) {
                                                     revoking.set(None);
                                                 }
                                             }>
-                                            "Keep"
+                                            "Cancel"
+                                        </button>
+                                        <button type="button" class="danger-solid"
+                                            on:click=move |event| if crate::modal::on_its_own(&event) { revoke(sure.clone()) }>
+                                            "Revoke"
                                         </button>
                                     </span>
                                 }.into_any()
@@ -281,7 +281,7 @@ pub fn Section() -> impl IntoView {
                 </div>
                 <div class="token-secret-foot">
                     <span class="muted small">
-                        "Put it in the program now. Irori keeps only enough to recognise it."
+                        "Put it in the program now. Irori keeps only enough to recognize it."
                     </span>
                     <button type="button" class="press" on:click=move |_| made.set(None)>
                         "I've copied it"
@@ -292,11 +292,11 @@ pub fn Section() -> impl IntoView {
         {move || owner().then(|| view! {
             <div class="token-new">
                 {move || (!adding.get()).then(|| view! {
-                    <button type="button" class="press token-add" on:click=move |_| {
+                    <button type="button" class="adder" on:click=move |_| {
                         trouble.set(None);
                         adding.set(true);
                     }>
-                        <span aria-hidden="true">"+"</span>" New token"
+                        <span class="plus" aria-hidden="true">"+"</span>"Add token"
                     </button>
                 })}
                 <div class="drawer" class:open=move || adding.get() inert=move || (!adding.get()).then_some("")>
@@ -391,7 +391,7 @@ pub fn Section() -> impl IntoView {
                             }>
                                 "Cancel"
                             </button>
-                            <button type="submit" class="add" disabled=move || busy.get()>
+                            <button type="submit" class="primary" disabled=move || busy.get()>
                                 {move || if busy.get() { "Creating…" } else { "Create" }}
                             </button>
                         </div>

@@ -309,7 +309,7 @@ pub const KINDS: &[HelperKind] = &[
     },
     HelperKind {
         table: "mould_risk",
-        word: "mould risk",
+        word: "mold risk",
         prefixes: &["mouldrisk"],
     },
     HelperKind {

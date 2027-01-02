@@ -482,16 +482,16 @@ fn page(
     let suggestion = match (&suggested, &asked_for) {
         (None, _) => None,
         (Some(suggests), None) => Some(format!(
-            "The device reports the area \"{suggests}\". Irori does not create areas \
-             automatically. Create an area with this name to place the device in it."
+            "The device reports the room \"{suggests}\". Irori does not create rooms \
+             automatically. Create a room with this name to place the device in it."
         )),
         (Some(suggests), Some(room)) if in_room.as_ref() == Some(room) => Some(format!(
-            "The device reports the area \"{suggests}\" and is in it."
+            "The device reports the room \"{suggests}\" and is in it."
         )),
         // The area exists and the device isn't in it: somebody decided otherwise.
         (Some(suggests), Some(_)) => Some(format!(
-            "The device reports the area \"{suggests}\" but was moved to a different area. Choose \
-             \"Area reported by the device\" to use the reported area again."
+            "The device reports the room \"{suggests}\" but was moved to a different room. Choose \
+             \"Room reported by the device\" to use the reported room again."
         )),
     };
 
@@ -524,7 +524,7 @@ fn page(
                     scope=format!("device:{}", device.id)
                     title=device.name.to_string()
                 />
-                <button type="button" class="danger-button" on:click=move |_| confirming.set(true)>
+                <button type="button" class="danger" on:click=move |_| confirming.set(true)>
                     "Remove"
                 </button>
             </div>
@@ -593,7 +593,7 @@ fn page(
                         None => name.into_any(),
                     }}</dd>
                 })}
-                <dt>"Area"</dt>
+                <dt>"Room"</dt>
                 // The area is a reading until its pencil is pressed, when it becomes the picker
                 // in the same place: the page says where a device is without offering to move
                 // it by mistake. Picking one saves it and puts the picker away.
@@ -614,7 +614,7 @@ fn page(
                                 if suggested.is_some() {
                                     options.push((
                                         LET_THE_DEVICE_SAY.to_owned(),
-                                        "Area reported by the device".to_owned(),
+                                        "Room reported by the device".to_owned(),
                                     ));
                                 }
                                 let here = in_room
@@ -623,7 +623,7 @@ fn page(
                                     .unwrap_or_else(|| NOWHERE.to_owned());
                                 view! {
                                     {crate::choices::choices(
-                                        "Area",
+                                        "Room",
                                         options,
                                         move || Some(here.clone()),
                                         || false,
@@ -646,8 +646,8 @@ fn page(
                                     <button
                                         type="button"
                                         class="icon-button pencil"
-                                        aria-label="Move it to another area"
-                                        title="Move it to another area"
+                                        aria-label="Move it to another room"
+                                        title="Move it to another room"
                                         on:click=move |_| editing.open(Field::Area, "")
                                     >
                                         {crate::icons::icon(crate::icons::Icon::Edit)}
@@ -686,7 +686,7 @@ fn page(
             {if areas.is_empty() {
                 view! {
                     <p class="muted small">
-                        "No areas yet. "
+                        "No rooms yet. "
                         <A href="/settings" attr:class="quiet-button">"Make one"</A>
                         " and this device can go in it."
                     </p>
@@ -756,15 +756,12 @@ fn page(
                     .into_iter()
                     .map(|(group, items)| match heading(group, &items, only) {
                         Heading::None => rows(items).into_any(),
-                        Heading::Folded(count) => view! {
-                            <details class="entity-fold">
-                                <summary class="entity-group">
-                                    {format!("{} ({count})", group.title())}
-                                </summary>
-                                {rows(items)}
-                            </details>
-                        }
-                        .into_any(),
+                        Heading::Folded(count) => crate::fold::quiet_fold(
+                            "entity-fold",
+                            format!("{} ({count})", group.title()),
+                            true,
+                            rows(items).into_any(),
+                        ),
                         Heading::Plain => view! {
                             <h3 class="entity-group">{group.title()}</h3>
                             {rows(items)}

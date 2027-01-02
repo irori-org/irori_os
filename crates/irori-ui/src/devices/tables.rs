@@ -74,7 +74,7 @@ pub fn DeviceTable(filter: RwSignal<String>) -> impl IntoView {
             let (by, filtering, sections) = drawn.get();
             if sections.is_empty() {
                 let message = if any.get() {
-                    "Nothing matches that."
+                    "No results."
                 } else {
                     "No devices yet. Devices are added through extensions; see \"Add device\"."
                 };
@@ -109,7 +109,7 @@ fn device_columns(by: DevicesBy, phone: RwSignal<bool>) -> AnyView {
             <span class="visually-hidden">"Protocol"</span>
         </span>
         {heading("Device", "")}
-        {(by != DevicesBy::Area).then(|| heading("Area", "room"))}
+        {(by != DevicesBy::Area).then(|| heading("Room", "room"))}
         {(by != DevicesBy::Make).then(|| heading("Make", "make"))}
         {heading("Model", "model")}
         {heading("Battery", "battery")}
@@ -260,7 +260,7 @@ pub fn EntityTable(filter: RwSignal<String>) -> impl IntoView {
             let (by, filtering, sections) = drawn.get();
             if sections.is_empty() {
                 let message = if any.get() {
-                    "Nothing matches that."
+                    "No results."
                 } else {
                     "No devices yet. Devices are added through extensions; the Demo extension provides examples."
                 };
@@ -531,7 +531,7 @@ pub fn HelperTable(filter: RwSignal<String>) -> impl IntoView {
             let (filtering, sections) = drawn.get();
             if sections.is_empty() {
                 return if filtering {
-                    view! { <p class="empty">"Nothing matches that."</p> }.into_any()
+                    view! { <p class="empty">"No results."</p> }.into_any()
                 } else {
                     super::no_helpers()
                 };

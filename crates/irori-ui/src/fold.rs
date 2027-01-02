@@ -37,6 +37,30 @@ pub fn fold(
     draw(id, head, open, toggle, body, NodeRef::new())
 }
 
+/// The same in the middle of a page, where a row of its own would be too much: a chevron and a few
+/// words. It opens and closes itself.
+pub fn quiet_fold(class: &'static str, words: String, heading: bool, body: AnyView) -> AnyView {
+    let open = RwSignal::new(false);
+    view! {
+        <div class=format!("quiet-fold {class}") class:open=move || open.get()>
+            <button
+                type="button"
+                class="quiet-fold-toggle"
+                class:entity-group=heading
+                aria-expanded=move || open.get().to_string()
+                on:click=move |_| open.update(|open| *open = !*open)
+            >
+                <span class="chevron" aria-hidden="true"></span>
+                {words}
+            </button>
+            <div class="drawer" class:open=move || open.get() inert=move || (!open.get()).then_some("")>
+                <div class="drawer-inner">{body}</div>
+            </div>
+        </div>
+    }
+    .into_any()
+}
+
 /// A fold that holds a list: its rows slide out from under the heading and back ([`slide`]).
 pub fn fold_of_rows(
     head: Head,

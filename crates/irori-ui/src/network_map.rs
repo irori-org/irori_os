@@ -1112,7 +1112,7 @@ pub fn NetworkMap() -> impl IntoView {
                     <button type="button" class="nm-toggle" aria-pressed=move || labels.get().to_string()
                         on:click=move |_| labels.update(|on| *on = !*on)>"Link labels"</button>
                     <span class="nm-gap"></span>
-                    <input type="search" class="nm-find" placeholder="Find a device"
+                    <input type="search" class="nm-find" placeholder="Search devices"
                         prop:value=move || query.get()
                         on:input=move |event| query.set(event_target_value(&event))
                         on:keydown=move |event: web_sys::KeyboardEvent| {
@@ -1495,7 +1495,7 @@ fn chosen(
                             </div>
                         })}
                         <div>
-                            <h4 class="nm-eyebrow">"Neighbours"</h4>
+                            <h4 class="nm-eyebrow">"Neighbors"</h4>
                             {neighbours.into_iter().map(|(other, name, label, tone)| view! {
                                 <button type="button" class="nm-row" on:click=move |_| selected.set(Some(other.clone()))>
                                     <span class="nm-dot" data-tone=tone></span>

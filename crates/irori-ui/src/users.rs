@@ -24,7 +24,7 @@ pub fn summary(users: &[UserRow]) -> String {
         many => {
             let owners = many.iter().filter(|user| user.role == Role::Owner).count();
             format!(
-                "{} people · {owners} owner{}",
+                "{} users · {owners} owner{}",
                 many.len(),
                 if owners == 1 { "" } else { "s" }
             )
@@ -402,7 +402,7 @@ pub fn Section() -> impl IntoView {
                         </div>
                         <div class="settings-form-actions">
                             <button type="button" on:click=move |_| roomed.set(None)>"Cancel"</button>
-                            <button type="submit" class="add">"Save rooms"</button>
+                            <button type="submit" class="primary">"Save rooms"</button>
                         </div>
                     </form>
                 </div>
@@ -444,7 +444,7 @@ pub fn Section() -> impl IntoView {
                         {password_fields(password, again, "New password")}
                         <div class="settings-form-actions">
                             <button type="button" on:click=move |_| keying.set(None)>"Cancel"</button>
-                            <button type="submit" class="add">"Save password"</button>
+                            <button type="submit" class="primary">"Save password"</button>
                         </div>
                     </form>
                 </div>
@@ -460,7 +460,7 @@ pub fn Section() -> impl IntoView {
                 } else {
                     "IroriOS requires sign-in. An owner manages the home. A user can control \
                      devices but cannot change the configuration. A user has access to the whole \
-                     home or only to assigned rooms. Each person has their own password."
+                     home or only to assigned rooms. Each user has their own password."
                 }
             }}
         </p>
@@ -488,7 +488,7 @@ pub fn Section() -> impl IntoView {
                 <div class="namer" class:open=move || adding.get()>
                     <button
                         type="button"
-                        class="namer-call"
+                        class="adder"
                         aria-expanded=move || adding.get().to_string()
                         disabled=!can_add
                         on:click=move |_| {
@@ -498,8 +498,8 @@ pub fn Section() -> impl IntoView {
                             adding.update(|open| *open = !*open);
                         }
                     >
-                        <span class="namer-plus">{icon(Icon::Add)}</span>
-                        {if first { "Set up the owner" } else { "Add a person" }}
+                        <span class="plus" aria-hidden="true">"+"</span>
+                        {if first { "Set up the owner" } else { "Add user" }}
                     </button>
                     {(!can_add).then(|| view! {
                         <p class="muted small">
@@ -554,7 +554,7 @@ pub fn Section() -> impl IntoView {
                                 <button type="button" on:click=move |_| adding.set(false)>
                                     "Cancel"
                                 </button>
-                                <button type="submit" class="add">
+                                <button type="submit" class="primary">
                                     {if first { "Set up" } else { "Add" }}
                                 </button>
                             </div>
@@ -605,7 +605,7 @@ mod tests {
                 person("Nico", Role::Owner, true),
                 person("Guest", Role::User, true)
             ]),
-            "2 people · 1 owner"
+            "2 users · 1 owner"
         );
     }
 

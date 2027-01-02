@@ -192,7 +192,7 @@ fn Frame(id: String) -> impl IntoView {
     // Whether the page has text that isn't saved (`unsaved` below). The page can't tell that the
     // person is leaving it for another one, so the shell asks.
     let unsaved = RwSignal::new(false);
-    ask_before_leaving(id.clone(), unsaved);
+    let leaving = ask_before_leaving(id.clone(), unsaved);
 
     // The home changed. A page reads the shell's picture through the bridge, and may hear
     // this. The first run is before hello, so it doesn't announce a picture the page hasn't
@@ -477,6 +477,7 @@ fn Frame(id: String) -> impl IntoView {
     });
 
     view! {
+        {leaving}
         {move || adding.get().map(|asked| view! { <AddDevices asked answered /> })}
         {move || match (app.get(), built.get()) {
             (None, _) => view! {
@@ -521,38 +522,34 @@ fn Frame(id: String) -> impl IntoView {
 }
 
 /// While `unsaved`, asks before a link leads out of extension `id`'s page, and has the browser ask
-/// before the tab is closed or loaded again.
-fn ask_before_leaving(id: String, unsaved: RwSignal<bool>) {
+/// before the tab is closed or loaded again. Returns the question, for the page to draw.
+fn ask_before_leaving(id: String, unsaved: RwSignal<bool>) -> impl IntoView {
+    // The link that was pressed, while it is asked about.
+    let leaving = RwSignal::new_local(None::<web_sys::HtmlAnchorElement>);
     let closing = window_event_listener(ev::beforeunload, move |event| {
         if unsaved.get_untracked() {
             event.prevent_default();
         }
     });
     let clicked = Closure::<dyn Fn(web_sys::MouseEvent)>::new(move |event: web_sys::MouseEvent| {
-        let elsewhere = event
+        let link = event
             .target()
             .and_then(|target| target.dyn_into::<web_sys::Element>().ok())
             .and_then(|target| target.closest("a[href]").ok().flatten())
             .and_then(|link| link.dyn_into::<web_sys::HtmlAnchorElement>().ok())
             // A saved file's link, or one that opens a tab of its own, leaves this page as it is.
-            .is_some_and(|link| {
+            .filter(|link| {
                 !link.has_attribute("download")
                     && link.target() != "_blank"
                     && !inside(&link.pathname(), &id)
             });
         let new_tab = event.meta_key() || event.ctrl_key() || event.shift_key();
-        if !unsaved.get_untracked() || !elsewhere || new_tab {
+        if !unsaved.get_untracked() || link.is_none() || new_tab {
             return;
         }
-        let leave = window()
-            .confirm_with_message("Leave this page? Your changes are not saved.")
-            .unwrap_or(true);
-        if leave {
-            unsaved.set(false);
-        } else {
-            event.prevent_default();
-            event.stop_propagation();
-        }
+        event.prevent_default();
+        event.stop_propagation();
+        leaving.set(link);
     });
     // On the way down to the link: the router, which follows it, listens on the way up.
     let listen = clicked
@@ -567,6 +564,27 @@ fn ask_before_leaving(id: String, unsaved: RwSignal<bool>) {
             let _ = document().remove_event_listener_with_callback_and_bool("click", listen, true);
         });
     });
+    move || {
+        leaving.with(Option::is_some).then(|| {
+            view! {
+                <crate::modal::Confirm
+                    title="Leave this page?".to_owned()
+                    yes="Leave"
+                    danger=true
+                    on_yes=move |()| {
+                        unsaved.set(false);
+                        // Pressed again, and followed this time.
+                        if let Some(link) = leaving.get_untracked() {
+                            link.click();
+                        }
+                    }
+                    on_close=move |()| leaving.set(None)
+                >
+                    <p>"Your changes are not saved."</p>
+                </crate::modal::Confirm>
+            }
+        })
+    }
 }
 
 /// Whether `pathname` is in extension `id`'s page.

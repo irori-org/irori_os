@@ -1,7 +1,7 @@
 [extension]
 id = "eufy"
 name = "Eufy Security"
-version = "0.1.0"
+version = "0.1.1"
 # 1.10.0 is the first that reads `author`, `license` and `source`.
 irori = ">=1.10.0"
 description = "Eufy Security cameras through the Eufy cloud: motion and person events, battery, guard mode, and live video that stops by itself to save the battery."
