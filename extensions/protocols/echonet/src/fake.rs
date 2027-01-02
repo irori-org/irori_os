@@ -70,6 +70,10 @@ pub struct State {
     pub refuse_sets: bool,
     /// A Get that asks for any of these goes unanswered, as a dropped datagram.
     pub unanswered: BTreeSet<u8>,
+    /// Objects that don't answer, as an inverter asleep at night, while the node itself does.
+    pub asleep: BTreeSet<Eoj>,
+    /// How many of the next Gets are lost on the way.
+    pub lose: usize,
     /// Every Get: the object and the codes asked.
     pub gets: Vec<(Eoj, Vec<u8>)>,
     /// Every Set: the object and what was set.
@@ -238,6 +242,13 @@ fn answer(state: &Mutex<State>, from: SocketAddr, request: &Frame) -> Option<Fra
         esv::GET => {
             let codes: Vec<u8> = request.properties.iter().map(|p| p.epc).collect();
             state.gets.push((request.deoj, codes.clone()));
+            if state.lose > 0 {
+                state.lose -= 1;
+                return None;
+            }
+            if state.asleep.contains(&request.deoj) {
+                return None;
+            }
             if codes.iter().any(|code| state.unanswered.contains(code)) {
                 return None;
             }

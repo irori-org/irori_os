@@ -88,8 +88,15 @@ impl Protocol for Echonet {
 const SEARCH: Duration = Duration::from_secs(300);
 /// The manifest's action that searches now; also run when its Add device page opens.
 const SEARCH_ACTION: &str = "search";
-/// The waits after the first and second searches, before `SEARCH` takes over.
-const EARLY_SEARCHES: [Duration; 2] = [Duration::from_secs(10), Duration::from_secs(60)];
+/// The waits after the first searches, before `SEARCH` takes over: a gateway can ignore the search
+/// for some minutes after Irori restarts, and a multicast datagram is easily lost on Wi-Fi.
+const EARLY_SEARCHES: [Duration; 5] = [
+    Duration::from_secs(10),
+    Duration::from_secs(20),
+    Duration::from_secs(30),
+    Duration::from_secs(60),
+    Duration::from_secs(120),
+];
 /// The most nodes read in one run.
 const MAX_NODES: usize = 64;
 /// Frames waiting for a node's task. More, and it isn't keeping up: the rest are dropped.
@@ -172,6 +179,8 @@ struct Entry {
     states: BTreeMap<UniqueId, Option<State>>,
     /// Missed its readings and hasn't answered since.
     offline: bool,
+    /// How many of its objects were found but haven't answered.
+    waiting: usize,
 }
 
 #[derive(Default)]
@@ -200,9 +209,19 @@ impl Nodes {
             1 => problems.push("1 ECHONET Lite device is not responding".to_owned()),
             n => problems.push(format!("{n} ECHONET Lite devices are not responding")),
         }
-        // Said once the search has gone out three times (over a minute), so a slow first
-        // answer isn't reported as a problem.
-        if self.searches >= 3 {
+        match self.by_addr.values().map(|entry| entry.waiting).sum() {
+            0 => {}
+            1 => problems.push(
+                "1 ECHONET Lite device was found but has not responded yet; Irori asks it again"
+                    .to_owned(),
+            ),
+            n => problems.push(format!(
+                "{n} ECHONET Lite devices were found but have not responded yet; Irori asks them again"
+            )),
+        }
+        // Said once the search has gone out four times (a minute), so a slow first answer isn't
+        // reported as a problem.
+        if self.searches >= 4 {
             let silent = known
                 .iter()
                 .filter(|addr| !self.heard.contains(&addr.ip()))
@@ -242,7 +261,7 @@ pub(crate) async fn drive(
     }
     let mut health = nodes.health(&options.known);
     ctx.set_health(health.clone()).await;
-    // The first searches come quickly (now, after 10 s, after a minute), so a lost answer or a
+    // The first searches come quickly (now, and five more in four minutes), so a lost answer or a
     // device still starting doesn't mean a five-minute wait; then every `search_every`.
     let mut next_search = tokio::time::Instant::now();
     // A gateway ignores a search whose transaction ID it saw recently, and a restart counting
@@ -482,6 +501,7 @@ fn heard(
             values: BTreeMap::new(),
             states: BTreeMap::new(),
             offline: false,
+            waiting: 0,
         },
     );
 }
@@ -585,6 +605,11 @@ async fn apply(ctx: &ProtocolContext, nodes: &mut Nodes, event: Event) {
                 entry.states.insert(unique_id, state);
             }
         }
+        Event::Waiting { addr, objects } => {
+            if let Some(entry) = nodes.by_addr.get_mut(&addr) {
+                entry.waiting = objects;
+            }
+        }
         Event::Gone { addr } => {
             nodes.by_addr.remove(&addr);
             nodes.controls.retain(|_, (at, _, _)| *at != addr);
@@ -657,13 +682,20 @@ async fn ready(ctx: &ProtocolContext, nodes: &mut Nodes, addr: SocketAddr, setup
             return;
         }
     };
-    for device in &described.devices {
+    // A node says what it is again each time another of its objects answers: only what is new or
+    // different is described.
+    let before = nodes
+        .by_addr
+        .get(&addr)
+        .and_then(|entry| entry.described.clone());
+    let (devices, entities) = before.map_or_else(Default::default, |d| (d.devices, d.entities));
+    for device in described.devices.iter().filter(|d| !devices.contains(d)) {
         if let Err(error) = ctx.describe_device(device.clone()).await {
             tracing::warn!("an ECHONET Lite device couldn't be added: {}", error.0);
             return;
         }
     }
-    for entity in &described.entities {
+    for entity in described.entities.iter().filter(|e| !entities.contains(e)) {
         if let Err(error) = ctx.describe_entity(entity.clone()).await {
             tracing::warn!("an ECHONET Lite entity couldn't be added: {}", error.0);
             return;

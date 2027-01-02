@@ -45,6 +45,9 @@ struct World {
 
 const FAST: Timing = Timing {
     setup: Duration::from_millis(300),
+    brief: Duration::from_millis(200),
+    resend: Duration::from_millis(100),
+    again: Duration::from_millis(100),
     poll: Duration::from_millis(300),
     set: Duration::from_millis(500),
     retry: Duration::from_millis(300),
@@ -528,6 +531,76 @@ async fn a_board_whose_energy_unit_isnt_read_waits_for_it() {
     board.state.lock().expect("state").unanswered.clear();
     let states = world.states(std::slice::from_ref(&grid)).await;
     assert_eq!(number(&states[&grid]), 13723.949);
+    world.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_object_that_is_asleep_doesnt_hold_back_the_others_and_is_found_when_it_wakes() {
+    let id = fake::identification(0x0B, 0x31);
+    // The sleeping one is listed first, so it is the first one asked.
+    let objects = home::solar().into_iter().chain(home::board()).collect();
+    let node = fake::start(id.clone(), objects).await;
+    node.state.lock().expect("state").asleep.insert(home::SOLAR);
+    // No second search: what wakes is found by asking it again, not by finding the node anew.
+    let world = world_every(
+        vec![node.address],
+        Duration::from_millis(200),
+        true,
+        Duration::from_secs(60),
+    )
+    .await;
+    let grid = key(&id, home::BOARD, "energy_from_grid");
+    let states = world.states(std::slice::from_ref(&grid)).await;
+    assert_eq!(number(&states[&grid]), 13723.949);
+    world
+        .until("the sleeping object said in the health", |log| {
+            matches!(log.health.last(), Some(Health::Degraded(why)) if why.contains("not responded yet"))
+        })
+        .await;
+    let names = |log: &Log| -> Vec<String> {
+        log.devices
+            .iter()
+            .map(|device| device.unique_id.as_str().to_owned())
+            .collect()
+    };
+    let board = format!("{}-{}", fake::id_hex(&id), home::BOARD);
+    let solar = format!("{}-{}", fake::id_hex(&id), home::SOLAR);
+    assert_eq!(
+        names(&world.log.lock().expect("log")),
+        std::slice::from_ref(&board)
+    );
+
+    node.state.lock().expect("state").asleep.clear();
+    let generating = key(&id, home::SOLAR, "generating");
+    let states = world.states(std::slice::from_ref(&generating)).await;
+    assert_eq!(number(&states[&generating]), 1520.0);
+    // The board isn't described a second time.
+    assert_eq!(names(&world.log.lock().expect("log")), [board, solar]);
+    world
+        .until("running", |log| log.health.last() == Some(&Health::Running))
+        .await;
+    world.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_lost_question_is_sent_again() {
+    let id = fake::identification(0x06, 0x32);
+    let heater = fake::start(id.clone(), home::heater()).await;
+    heater.state.lock().expect("state").lose = 1;
+    let world = world_with(Vec::new(), Duration::from_millis(200), true).await;
+    heater.introduce(world.address).await;
+    let water = key(&id, home::HEATER, "water_temperature");
+    world.states(std::slice::from_ref(&water)).await;
+    // The same question twice, then on to the heater: nothing was started over.
+    let gets = heater.gets();
+    assert_eq!(gets[0], gets[1]);
+    assert_eq!(gets[0].0, frame::NODE_PROFILE);
+    assert_eq!(gets[2].0, home::HEATER);
+    // Without an identification number of its own, which the node has, one question is enough.
+    let maps = gets
+        .iter()
+        .filter(|(eoj, codes)| *eoj == home::HEATER && codes.contains(&frame::epc::GET_MAP));
+    assert_eq!(maps.count(), 1);
     world.shutdown().await;
 }
 

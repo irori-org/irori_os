@@ -34,6 +34,13 @@ use crate::frame::{self, CONTROLLER, Eoj, Frame, NODE_PROFILE, Property, epc, es
 pub struct Timing {
     /// Setting a node up: devices have been seen taking 15 seconds over one property.
     pub setup: Duration,
+    /// The first, brief question to each part of a node.
+    pub brief: Duration,
+    /// A question without an answer is sent once more after this: one lost datagram then costs
+    /// seconds.
+    pub resend: Duration,
+    /// Before a part that didn't answer is asked again; doubled each time, up to `retry`.
+    pub again: Duration,
     /// A reading. A missed one is asked again at the next poll.
     pub poll: Duration,
     /// A command, inside the time the core waits for its answer.
@@ -45,6 +52,9 @@ pub struct Timing {
 impl Timing {
     pub const REAL: Self = Self {
         setup: Duration::from_secs(20),
+        brief: Duration::from_secs(8),
+        resend: Duration::from_secs(4),
+        again: Duration::from_secs(15),
         poll: Duration::from_secs(10),
         set: Duration::from_secs(8),
         retry: Duration::from_secs(300),
@@ -74,14 +84,33 @@ pub struct Object {
     pub context: Context,
 }
 
-/// A node, once it has said what it is.
-/// Why an object's setup failed: it is left out, or the whole node is set up again later.
+/// How long a device is given to answer while it is set up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asking {
+    Briefly,
+    Patiently,
+}
+
+/// What a node has said so far.
+#[derive(Debug)]
+struct Known {
+    id: Option<String>,
+    manufacturer: Option<u32>,
+    objects: Vec<Object>,
+    /// Objects it lists that haven't answered yet.
+    waiting: Vec<Eoj>,
+}
+
+/// Why an object's setup failed: it is left out, or it is asked again later.
 #[derive(Debug)]
 enum ObjectError {
     Skip(String),
     Retry(String),
+    /// It is there, but a brief question got only part of an answer.
+    Partial(String),
 }
 
+/// A node, once it has said what it is: the objects that have answered so far.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Setup {
     /// Its identification number (`0x83`) in hex: what its devices are known by, whatever its
@@ -110,6 +139,11 @@ pub enum Event {
     },
     Offline {
         addr: SocketAddr,
+    },
+    /// How many of its objects were found but haven't answered.
+    Waiting {
+        addr: SocketAddr,
+        objects: usize,
     },
     /// Its setup failed: its slot is freed, and its next answer to a search starts it again.
     Gone {
@@ -181,31 +215,22 @@ impl Node {
         mut commands: mpsc::Receiver<Command>,
     ) {
         let addr = self.link.addr;
-        let setup = match self.setup().await {
-            Ok(setup) => setup,
-            Err(why) => {
-                // Not retried here: the slot is freed, and the next search (every five minutes)
-                // starts the node again if it still answers.
-                tracing::info!(
-                    "ECHONET Lite node at {} not set up ({why}); retrying at the next search",
-                    addr.ip()
-                );
-                let _ = self.events.send(Event::Gone { addr }).await;
+        let Some(mut known) = self.meet().await else {
+            // Its slot is freed, and its next answer to a search starts it again.
+            let _ = self.events.send(Event::Gone { addr }).await;
+            return;
+        };
+        // Each object is asked once and briefly first, and is a device as soon as it has answered:
+        // one that is slow or asleep doesn't hold the others back.
+        for eoj in std::mem::take(&mut known.waiting) {
+            if !self.set_up(&mut known, eoj, Asking::Briefly).await {
                 return;
             }
-        };
-        let read: Vec<(Eoj, Vec<u8>)> = setup
-            .objects
-            .iter()
-            .map(|object| (object.eoj, wanted(object)))
-            .filter(|(_, epcs)| !epcs.is_empty())
-            .collect();
-        if self
-            .events
-            .send(Event::Ready { addr, setup })
-            .await
-            .is_err()
-        {
+        }
+        if known.objects.is_empty() && known.waiting.is_empty() && !self.ready(&known).await {
+            return;
+        }
+        if !self.say_waiting(&known).await {
             return;
         }
 
@@ -214,6 +239,10 @@ impl Node {
         let mut misses = 0;
         // While it doesn't answer, it is asked only every `retry`, not at every poll.
         let mut quiet_until: Option<Instant> = None;
+        // The objects that haven't answered are asked again, at longer and longer intervals.
+        let mut pause = self.timing.again;
+        let mut ask_again = Instant::now();
+        let mut patient = true;
         loop {
             if let Some(frame) = self.held.pop_front() {
                 if !self.notified(frame).await {
@@ -243,6 +272,12 @@ impl Node {
                     if quiet_until.is_some_and(|until| Instant::now() < until) {
                         continue;
                     }
+                    let read: Vec<(Eoj, Vec<u8>)> = known
+                        .objects
+                        .iter()
+                        .map(|object| (object.eoj, wanted(object)))
+                        .filter(|(_, epcs)| !epcs.is_empty())
+                        .collect();
                     let mut answered = false;
                     for (eoj, epcs) in &read {
                         let answer = self.get(*eoj, epcs, self.timing.poll, false).await;
@@ -274,24 +309,59 @@ impl Node {
                         }
                     }
                 }
+                () = tokio::time::sleep_until(ask_again), if !known.waiting.is_empty() => {
+                    // Patiently the first time, for a device that takes long over a question.
+                    // Then briefly, so that a command to the node's other objects isn't kept
+                    // waiting, unless it has none.
+                    let asking = if patient || known.objects.is_empty() {
+                        Asking::Patiently
+                    } else {
+                        Asking::Briefly
+                    };
+                    patient = false;
+                    for eoj in std::mem::take(&mut known.waiting) {
+                        if !self.set_up(&mut known, eoj, asking).await {
+                            return;
+                        }
+                    }
+                    if !self.say_waiting(&known).await {
+                        return;
+                    }
+                    // What is new is read now rather than at the next poll.
+                    ticks.reset_immediately();
+                    ask_again = Instant::now() + pause;
+                    pause = (pause * 2).min(self.timing.retry);
+                }
             }
         }
     }
 
-    /// Asks what the node is and what each of its objects can do.
-    async fn setup(&mut self) -> Result<Setup, String> {
-        let profile = self
-            .get(
-                NODE_PROFILE,
-                &[
-                    epc::IDENTIFICATION,
-                    epc::SELF_NODE_INSTANCES,
-                    epc::MANUFACTURER,
-                ],
-                self.timing.setup,
-                true,
-            )
-            .await;
+    /// Asks the node what it is, a few times: it has just answered a search, so it is there.
+    async fn meet(&mut self) -> Option<Known> {
+        let ip = self.link.addr.ip();
+        for (attempt, asking) in [Asking::Briefly, Asking::Patiently, Asking::Patiently]
+            .into_iter()
+            .enumerate()
+        {
+            if attempt > 0 {
+                tokio::time::sleep(self.timing.again).await;
+            }
+            match self.profile(asking).await {
+                Ok(known) => return Some(known),
+                Err(why) => tracing::info!("ECHONET Lite node at {ip} not set up ({why})"),
+            }
+        }
+        tracing::info!("ECHONET Lite node at {ip}: retrying at the next search");
+        None
+    }
+
+    async fn profile(&mut self, asking: Asking) -> Result<Known, String> {
+        let asked = [
+            epc::IDENTIFICATION,
+            epc::SELF_NODE_INSTANCES,
+            epc::MANUFACTURER,
+        ];
+        let profile = self.ask(NODE_PROFILE, &asked, asking).await;
         if profile.silent {
             return Err("no response".into());
         }
@@ -300,42 +370,111 @@ impl Node {
             .get(&epc::SELF_NODE_INSTANCES)
             .and_then(|edt| frame::instance_list(edt))
             .ok_or("no object list (0xD6)")?;
-        let node_manufacturer = profile
-            .values
-            .get(&epc::MANUFACTURER)
-            .and_then(|edt| manufacturer(edt));
-        let mut id = profile
+        let id = profile
             .values
             .get(&epc::IDENTIFICATION)
             .and_then(|edt| identification(edt));
-
-        let mut objects = Vec::new();
-        for eoj in listed
-            .into_iter()
-            .filter(|eoj| !classes::is_skipped(eoj.class))
-            .take(MAX_OBJECTS)
-        {
-            match self.object(eoj).await {
-                Ok((object, object_id)) => {
-                    id = id.or(object_id);
-                    objects.push(object);
-                }
-                Err(ObjectError::Skip(why)) => tracing::info!(
-                    "ECHONET Lite object {eoj:?} at {} skipped: {why}",
-                    self.link.addr.ip()
-                ),
-                Err(ObjectError::Retry(why)) => return Err(format!("object {eoj:?}: {why}")),
-            }
+        // An object's own number stands in for a node without one, but only when the node was
+        // given the time to say: the devices' ids are made of it.
+        if id.is_none() && asking == Asking::Briefly {
+            return Err("no identification number (0x83)".into());
         }
-        let id = id.ok_or("no identification number (0x83)")?;
-        Ok(Setup {
+        Ok(Known {
             id,
-            manufacturer: node_manufacturer,
-            objects,
+            manufacturer: profile
+                .values
+                .get(&epc::MANUFACTURER)
+                .and_then(|edt| manufacturer(edt)),
+            objects: Vec::new(),
+            waiting: listed
+                .into_iter()
+                .filter(|eoj| !classes::is_skipped(eoj.class))
+                .take(MAX_OBJECTS)
+                .collect(),
         })
     }
 
-    async fn object(&mut self, eoj: Eoj) -> Result<(Object, Option<String>), ObjectError> {
+    /// Asks one object what it can do. One that answers becomes part of the node at once; one
+    /// that doesn't is left waiting. False when the protocol has stopped.
+    async fn set_up(&mut self, known: &mut Known, eoj: Eoj, asking: Asking) -> bool {
+        let mut result = self.object(eoj, asking).await;
+        // It answers, so giving it time and asking for less at once costs little.
+        if matches!(result, Err(ObjectError::Partial(_))) {
+            result = self.object(eoj, Asking::Patiently).await;
+        }
+        match result {
+            Ok((object, object_id)) => {
+                if known.id.is_none() {
+                    known.id = object_id;
+                }
+                known.objects.push(object);
+                self.ready(known).await
+            }
+            Err(ObjectError::Skip(why)) => {
+                tracing::info!(
+                    "ECHONET Lite object {eoj:?} at {} skipped: {why}",
+                    self.link.addr.ip()
+                );
+                true
+            }
+            Err(ObjectError::Retry(why) | ObjectError::Partial(why)) => {
+                // Said each time it was given long enough, not at every brief question.
+                if asking == Asking::Patiently {
+                    tracing::info!(
+                        "ECHONET Lite object {eoj:?} at {} not set up ({why}); it is asked again",
+                        self.link.addr.ip()
+                    );
+                }
+                known.waiting.push(eoj);
+                true
+            }
+        }
+    }
+
+    /// Says what the node is so far. Nothing while it has no identification number: its devices'
+    /// ids are made of it.
+    async fn ready(&self, known: &Known) -> bool {
+        let Some(id) = known.id.clone() else {
+            return !self.events.is_closed();
+        };
+        let setup = Setup {
+            id,
+            manufacturer: known.manufacturer,
+            objects: known.objects.clone(),
+        };
+        let addr = self.link.addr;
+        self.events.send(Event::Ready { addr, setup }).await.is_ok()
+    }
+
+    /// Says how many of its objects haven't answered, of the kinds this extension knows: a node
+    /// can list one that never will.
+    async fn say_waiting(&self, known: &Known) -> bool {
+        let objects = known
+            .waiting
+            .iter()
+            .filter(|eoj| classes::class(eoj.class).is_some())
+            .count();
+        let addr = self.link.addr;
+        self.events
+            .send(Event::Waiting { addr, objects })
+            .await
+            .is_ok()
+    }
+
+    /// Asks for what setting up needs. Briefly is one question, sent again once; patiently gives
+    /// a slow device the time it takes, and asks for less at a time.
+    async fn ask(&mut self, eoj: Eoj, epcs: &[u8], asking: Asking) -> Answer {
+        match asking {
+            Asking::Briefly => self.get(eoj, epcs, self.timing.brief, false).await,
+            Asking::Patiently => self.get(eoj, epcs, self.timing.setup, true).await,
+        }
+    }
+
+    async fn object(
+        &mut self,
+        eoj: Eoj,
+        asking: Asking,
+    ) -> Result<(Object, Option<String>), ObjectError> {
         let asked = [
             epc::GET_MAP,
             epc::SET_MAP,
@@ -344,9 +483,10 @@ impl Node {
             epc::PRODUCT_CODE,
             epc::IDENTIFICATION,
         ];
-        let answer = self.get(eoj, &asked, self.timing.setup, true).await;
+        let answer = self.ask(eoj, &asked, asking).await;
+        // Not for good: a solar inverter is silent all night, and any device can miss a question.
         if answer.silent {
-            return Err(ObjectError::Skip("no response".into()));
+            return Err(ObjectError::Retry("no response".into()));
         }
         let map = |code: u8| {
             answer
@@ -354,8 +494,19 @@ impl Node {
                 .get(&code)
                 .and_then(|edt| frame::property_map(edt))
         };
-        let get_map = map(epc::GET_MAP)
-            .ok_or_else(|| ObjectError::Skip("no Get property map (0x9F)".into()))?;
+        let Some(get_map) = map(epc::GET_MAP) else {
+            let why = "no Get property map (0x9F)".to_owned();
+            return Err(match asking {
+                // Asked for all of it at once, some devices leave everything empty.
+                Asking::Briefly => ObjectError::Partial(why),
+                Asking::Patiently => ObjectError::Skip(why),
+            });
+        };
+        // What it says it has but didn't give is worth asking for again. What it doesn't have,
+        // such as an identification number of its own, isn't.
+        if asking == Asking::Briefly && answer.missing.iter().any(|code| get_map.contains(code)) {
+            return Err(ObjectError::Partial("it left properties out".into()));
+        }
         let mut object = Object {
             eoj,
             manufacturer: answer
@@ -383,10 +534,10 @@ impl Node {
             .filter(|code| object.get_map.contains(code))
             .collect();
         if !setup.is_empty() {
-            let answer = self.get(eoj, &setup, self.timing.setup, true).await;
+            let answer = self.ask(eoj, &setup, asking).await;
             if setup.contains(&classes::BOARD_ENERGY_UNIT) {
                 // Listed but not read: without it every energy total would be off by a power of
-                // ten, so the node's setup fails and is tried again rather than guessing.
+                // ten, so the board is asked again later rather than guessing.
                 let exponent = answer
                     .values
                     .get(&classes::BOARD_ENERGY_UNIT)
@@ -408,8 +559,13 @@ impl Node {
 
     /// Sends `frame` and waits for the answer to it. Notifications that arrive meanwhile are
     /// held for after.
+    ///
+    /// A question is sent a second time, as the same transaction, so an answer to either is the
+    /// answer. A command never is.
     async fn request(&mut self, frame: Frame, wait: Duration) -> Option<Frame> {
         let deadline = Instant::now() + wait;
+        let mut resend = (frame.esv == esv::GET && self.timing.resend < wait)
+            .then(|| Instant::now() + self.timing.resend);
         if let Err(error) = self
             .link
             .socket
@@ -420,10 +576,20 @@ impl Node {
             return None;
         }
         loop {
-            let received = tokio::time::timeout_at(deadline, self.link.inbox.recv()).await;
+            let until = resend.unwrap_or(deadline);
+            let received = tokio::time::timeout_at(until, self.link.inbox.recv()).await;
             let answer = match received {
                 Ok(Some(answer)) => answer,
-                Ok(None) | Err(_) => return None,
+                Ok(None) => return None,
+                Err(_) if resend.take().is_some() => {
+                    let _ = self
+                        .link
+                        .socket
+                        .send_to(&frame.encode(), self.link.addr)
+                        .await;
+                    continue;
+                }
+                Err(_) => return None,
             };
             if answer.tid == frame.tid && answer.seoj == frame.deoj && is_answer(answer.esv) {
                 return Some(answer);
@@ -480,7 +646,11 @@ impl Node {
                         .extend(queue.drain(..).flat_map(|(batch, _)| batch));
                     break;
                 }
-                if learning && batch.len() > 1 {
+                if learning && batch.len() > 1 && answer.silent {
+                    // Nothing heard yet: one property alone says whether it is there at all.
+                    queue.push_front((batch[1..].to_vec(), true));
+                    queue.push_front((batch[..1].to_vec(), false));
+                } else if learning && batch.len() > 1 {
                     let (first, second) = batch.split_at(batch.len().div_ceil(2));
                     queue.push_front((second.to_vec(), true));
                     queue.push_front((first.to_vec(), true));

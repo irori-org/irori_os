@@ -69,6 +69,9 @@ async fn demo_devices() {
         poll: Duration::from_millis(200),
         timing: Timing {
             setup: Duration::from_millis(300),
+            brief: Duration::from_millis(200),
+            resend: Duration::from_millis(100),
+            again: Duration::from_millis(100),
             poll: Duration::from_millis(300),
             set: Duration::from_millis(500),
             retry: Duration::from_millis(300),
