@@ -20,6 +20,20 @@ systemd unit that runs Irori as an unprivileged `irori` user with its data in `/
 `irori uninstall` removes what the installer put down, and leaves a development binary where it
 is.
 
+## Updating
+
+```sh
+irori update
+```
+
+Run it on the machine that Irori runs on, in the folder that you started it from. It looks for a
+new version, asks before it changes anything, makes a backup, installs the version and restarts
+Irori. `irori update --check` only looks. When your home has an owner, sign in first with
+`irori login`. The **Devices** page offers the same update.
+
+Extensions update separately, on the **Devices** page or with
+`irori extensions install <id> --update`. Update Irori first.
+
 ## Running it
 
 ```sh

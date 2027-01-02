@@ -143,6 +143,8 @@ pub enum Command {
     Audit(AuditArgs),
     /// Start this Irori again. It stays where it runs.
     Restart(OnlyRemote),
+    /// Update Irori: look for a new version, ask, install it, and wait until Irori is back.
+    Update(UpdateArgs),
     /// Flows. The extension has to be installed. Also spelled `rules`.
     #[command(alias = "rules")]
     Automations(AutomationsArgs),
@@ -343,6 +345,15 @@ pub enum EntitiesCmd {
         #[arg(long)]
         data: Option<String>,
     },
+}
+
+#[derive(Debug, Args)]
+pub struct UpdateArgs {
+    #[command(flatten)]
+    pub remote: Remote,
+    /// Only say whether there is a new version. Nothing is installed.
+    #[arg(long)]
+    pub check: bool,
 }
 
 #[derive(Debug, Args)]

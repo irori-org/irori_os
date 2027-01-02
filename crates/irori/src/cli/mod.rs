@@ -11,6 +11,7 @@ mod output;
 mod prompt;
 mod setup;
 mod uninstall;
+mod update;
 mod watch;
 
 #[cfg(feature = "assist")]
@@ -117,6 +118,10 @@ pub fn execute(command: Command) -> anyhow::Result<()> {
             args.remote.json,
             runtime.block_on(setup::restart(&args.remote)),
         ),
+        Cmd::Update(args) => {
+            let json = args.remote.json;
+            output::finish(json, runtime.block_on(update::update(args)))
+        }
         Cmd::Automations(args) => output::finish(
             args.remote.json,
             runtime.block_on(automations::run(&args.remote, args.cmd)),

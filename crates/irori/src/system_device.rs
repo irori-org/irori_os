@@ -17,9 +17,10 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use irori_protocol::types::{
-    Capabilities, DeviceDescription, EntityCategory, EntityDescription, ExtensionId, Name,
-    ObjectId, SensorCapabilities, SensorClass, SensorState, SensorValue, SensorValueType, Service,
-    State, StateClass, StateReport, UniqueId, UpdateCapabilities, UpdateState,
+    AttributeKey, Attributes, Capabilities, DeviceDescription, EntityCategory, EntityDescription,
+    ExtensionId, Name, ObjectId, SensorCapabilities, SensorClass, SensorState, SensorValue,
+    SensorValueType, Service, State, StateClass, StateReport, UniqueId, UpdateCapabilities,
+    UpdateState,
 };
 use irori_protocol::{Protocol, ProtocolContext, ProtocolError, ServiceError};
 use schemars::JsonSchema;
@@ -31,6 +32,14 @@ pub static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 
 const EVERY: Duration = Duration::from_secs(30);
 const DEVICE: &str = "hub";
+
+/// The `unique_id` of Irori's own update, and how an extension's starts; its id follows.
+/// `irori update` finds them by these.
+pub const OWN_UPDATE: &str = "hub-update";
+pub const EXTENSION_UPDATE: &str = "hub-update-";
+
+/// The attribute of Irori's own update that says why the last look for a release failed.
+pub const CHECK_FAILED: &str = "check_failed";
 
 /// How often an extension that is being updated is looked at, to say so promptly when it's done.
 const WHILE_UPDATING: Duration = Duration::from_secs(2);
@@ -204,7 +213,7 @@ async fn run(mut ctx: ProtocolContext) -> Result<(), ProtocolError> {
     let mut looked: Option<Instant> = None;
     let mut look = move |heard: tokio::sync::mpsc::Sender<Heard>| {
         if looked.is_some_and(|at| at.elapsed() < LOOKS_APART) {
-            return;
+            return false;
         }
         looked = Some(Instant::now());
         tokio::spawn(async move {
@@ -220,10 +229,13 @@ async fn run(mut ctx: ProtocolContext) -> Result<(), ProtocolError> {
                 .send(Heard::Latest(crate::self_update::latest().await))
                 .await;
         });
+        true
     };
     loop {
         tokio::select! {
-            _ = looks.tick(), if looks_unasked => look(heard.clone()),
+            _ = looks.tick(), if looks_unasked => {
+                look(heard.clone());
+            }
             Some(said) = about_irori.recv() => {
                 own.hear(said);
                 own.report(&ctx)?;
@@ -236,7 +248,11 @@ async fn run(mut ctx: ProtocolContext) -> Result<(), ProtocolError> {
                     match (&incoming.call.service, own.wanted()) {
                         (Service::UpdateCheck, _) => {
                             incoming.reply(Ok(()));
-                            look(heard.clone());
+                            if !look(heard.clone()) {
+                                // Asked a moment ago: that answer stands, and is given again
+                                // for whoever waits for one.
+                                own.report(&ctx)?;
+                            }
                         }
                         (Service::UpdateInstall, Some(version)) => {
                             incoming.reply(Ok(()));
@@ -330,6 +346,8 @@ struct Own {
     latest: Option<crate::self_update::Release>,
     installing: bool,
     failed: Option<String>,
+    /// Why the last look for a release failed.
+    check_failed: Option<String>,
 }
 
 impl Own {
@@ -350,9 +368,15 @@ impl Own {
 
     fn hear(&mut self, said: Heard) {
         match said {
-            Heard::Latest(Ok(release)) => self.latest = Some(release),
+            Heard::Latest(Ok(release)) => {
+                self.latest = Some(release);
+                self.check_failed = None;
+            }
             // Offline, or GitHub is: what was last heard stands, and the next look tries again.
-            Heard::Latest(Err(why)) => tracing::debug!(%why, "could not look for a newer Irori"),
+            Heard::Latest(Err(why)) => {
+                tracing::debug!(%why, "could not look for a newer Irori");
+                self.check_failed = Some(why);
+            }
             // A restart is on its way; it stays "installing" until this process is replaced.
             Heard::Installed(Ok(())) => {}
             Heard::Installed(Err(why)) => {
@@ -383,7 +407,11 @@ impl Own {
 
     fn report(&self, ctx: &ProtocolContext) -> Result<(), ProtocolError> {
         let latest = self.latest.as_ref();
-        ctx.report_state(StateReport::new(
+        let mut attributes = Attributes::new();
+        if let Some(why) = &self.check_failed {
+            attributes.insert(AttributeKey::try_from(CHECK_FAILED)?, why.clone().into());
+        }
+        let report = StateReport::new(
             own_id()?,
             Some(State::Update(UpdateState {
                 available: self.wanted().is_some(),
@@ -396,7 +424,8 @@ impl Own {
                 last_error: self.failed.clone(),
                 ..UpdateState::default()
             })),
-        ));
+        );
+        ctx.report_state(report.with_attributes(attributes));
         Ok(())
     }
 }
@@ -619,5 +648,13 @@ mod tests {
             assert!(unique(reading.id).is_ok());
             assert!(ObjectId::try_from(format!("irori_{}", reading.id)).is_ok());
         }
+    }
+
+    #[test]
+    fn the_command_line_knows_the_updates_by_their_ids() {
+        assert_eq!(own_id().expect("an id").as_str(), OWN_UPDATE);
+        let mqtt = ExtensionId::try_from("mqtt").expect("an id");
+        let id = update_id(&mqtt).expect("an id");
+        assert_eq!(id.as_str().strip_prefix(EXTENSION_UPDATE), Some("mqtt"));
     }
 }
