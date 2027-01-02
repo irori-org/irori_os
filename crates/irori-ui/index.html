@@ -417,7 +417,6 @@
                    padding: .55rem .8rem; font: inherit; color: var(--fg); text-align: left;
                    background: transparent; border: none; cursor: pointer;
                    transition: background-color var(--dur-fast); }
-    .fold-toggle:active { scale: 1; }
     .fold-toggle:focus-visible { outline: 2px solid var(--ember); outline-offset: -2px; }
     .fold-title { font-weight: 500; overflow-wrap: anywhere; }
     .fold-state { color: var(--muted); font: .72rem var(--mono); letter-spacing: .04em; }
@@ -601,6 +600,8 @@
                     border-color var(--dur-fast), box-shadow var(--dur-base) var(--ease-out),
                     transform var(--dur-fast) var(--ease-out), opacity var(--dur-fast); }
     :where(button:not(.toggle, .marker, :disabled), a.quiet-button):active { transform: scale(.97); }
+    /* Not a row as wide as the page: shrunk, its words at the left edge jump to the right. */
+    .fold-toggle:active, .meter-head:active, .happened-line:active { transform: none; }
 
     /* Extensions page: search, quick filters, and a grid of cards. */
     .ext-controls { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center;
@@ -2146,7 +2147,6 @@
                   background: transparent; border: none; cursor: pointer;
                   transition: background-color var(--dur-fast); }
     .meter-head:hover, .meter.open .meter-head { background: var(--sunk); }
-    .meter-head:active { scale: 1; }
     .meter-head:focus-visible { outline: 2px solid var(--ember); outline-offset: -2px; }
     .meter-icon { color: var(--muted); }
     .meter-icon .icon { width: 1.15rem; height: 1.15rem; }
