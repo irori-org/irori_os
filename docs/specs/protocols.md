@@ -98,8 +98,9 @@ long computation, blocking I/O, or `std::thread::sleep`, in `run` or before it r
 future. Blocking one task blocks a shared worker, which no supervision can undo, so slow or
 blocking work belongs in `tokio::task::spawn_blocking` or its own thread. This is a rule rather
 than a guarantee because built-in protocols are first-party code, shipped and reviewed with
-the core; anyone else's code runs as a separate process, where the operating system enforces the
-boundary. Revisit if third-party code is ever allowed in-process (ROADMAP open question 7).
+the core; anyone else's code runs as a separate process, so it can't block or crash the core. The
+process runs as Irori's own user and is not isolated from its files or network
+([extensions.md](extensions.md) §7). Revisit if third-party code is ever allowed in-process (ROADMAP open question 7).
 
 The core never waits on a protocol while holding its own state: operations reach the core
 through bounded queues;
@@ -650,7 +651,9 @@ in touch with it, whether it's new or described again after a restart. When a de
 network, set it `unavailable` (per device, or per entity); the last value stays. Setting the same
 availability again counts as hearing from the device (it moves `last_reported`); the core marking
 entities unavailable after a crash doesn't, so "last heard from" stays true. When the
-protocol itself stops or crashes, the core marks all its entities `unavailable`.
+protocol itself stops or crashes, the core marks all its entities `unavailable`. All of this also
+holds for a device that waits to be added: once it is in the home, each entity has the availability
+the protocol last gave it.
 
 ### 6.5 Health
 

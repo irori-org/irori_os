@@ -21,11 +21,16 @@ const OUTSIDE: &str = "fixtures/outside-extension";
 const SEMVER_CHECKS: &str = "0.52.0";
 const SEMVER_CHECKS_RUST: &str = "1.98.1";
 
-pub fn check() -> anyhow::Result<()> {
+/// `release` is the Irori release the crates are about to be published from; without it, this is the
+/// source of the next one.
+pub fn check(release: Option<&str>) -> anyhow::Result<()> {
     let root = workspace_root();
     let version = crates_version(&root)?;
     let works_with = works_with(&read(&root, "crates/CHANGELOG.md")?, &version)?;
-    let next = read(&root, "crates/irori-types/next-release")?;
+    let next = match release {
+        Some(release) => release.to_owned(),
+        None => read(&root, "crates/irori-types/next-release")?,
+    };
     let next = Version::try_from(next.trim().to_owned())?;
     ensure!(
         works_with.matches(&next),

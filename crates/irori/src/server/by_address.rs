@@ -68,6 +68,7 @@ struct Inspected {
 impl Inspected {
     fn new(manifest: &ExtensionManifest, sha256: String) -> Self {
         let info = &manifest.extension;
+        let open = manifest.without_sign_in();
         Self {
             id: info.id.clone(),
             name: info.name.to_string(),
@@ -77,16 +78,8 @@ impl Inspected {
             origin: info.into(),
             full_access: manifest.permissions.full_access(),
             permissions: manifest.permissions.clone(),
-            webhook: manifest
-                .contributes
-                .protocol
-                .iter()
-                .any(|protocol| protocol.webhook),
-            public_file: manifest
-                .contributes
-                .protocol
-                .iter()
-                .find_map(|protocol| protocol.public_file.clone()),
+            webhook: open.webhook,
+            public_file: open.public_file,
             sha256,
         }
     }

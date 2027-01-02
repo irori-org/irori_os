@@ -1,8 +1,9 @@
 # Irori as a Home Assistant app. Staged here; it is served from an app repository of its own,
 # which holds this folder and ../repository.yaml at its root. `version` must name an image tag
-# that already exists on ghcr: bump it there only after the release job has published it.
+# that already exists on ghcr: set it there, after the release job has published it. Here it is a
+# placeholder.
 name: Irori
-version: "1.9.1"
+version: "0.0.0"
 slug: irori
 description: A local-first home platform, tried beside the Home Assistant it runs on.
 url: https://github.com/irori-org/irori_os

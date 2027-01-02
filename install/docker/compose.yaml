@@ -14,9 +14,10 @@ name: irori
 
 services:
   irori:
-    # A version, so updating is your choice: change it to a newer release, then
-    # `docker compose pull && docker compose up -d`.
-    image: ghcr.io/irori-org/irori:1.9.1
+    # The copy of this file in a release names that release here, so updating is your choice: change
+    # it to a newer one, then `docker compose pull && docker compose up -d`. With `latest`, as in
+    # the repository, every pull gets the newest release.
+    image: ghcr.io/irori-org/irori:latest
     network_mode: host
     restart: unless-stopped
     # Something to reap processes an extension leaves behind (Zigbee2MQTT, say): Irori doesn't.

@@ -52,8 +52,8 @@ fn cannot_start(installed: &ExtensionOverview) -> bool {
 }
 
 /// Refuses an update that would put an older version in place of one that can start, whoever asks.
-/// The same version again is allowed: it repairs a package. A package that isn't the official
-/// extension always gives way to it: the version it has is only what it calls itself.
+/// The same version again is allowed: it repairs a package. A package that only has the id of the
+/// official or the listed extension always gives way to it: its version is what it calls itself.
 pub fn not_older(
     packages: &std::path::Path,
     id: &ExtensionId,
@@ -64,7 +64,8 @@ pub fn not_older(
         Some(info)
             if *offered < info.version
                 && !cannot_start(installed)
-                && crate::packages::is_official_install(packages, id) =>
+                && (crate::packages::is_official_install(packages, id)
+                    || crate::packages::is_listed_install(packages, id)) =>
         {
             Err(format!(
                 "`{id}` {} is installed, and the newest version available for this Irori is {offered}",
