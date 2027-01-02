@@ -42,6 +42,7 @@ mod machine;
 mod map;
 mod modal;
 mod network_map;
+mod outage;
 mod phone;
 mod place;
 mod places;
@@ -251,14 +252,16 @@ fn App() -> impl IntoView {
     };
     provide_context(controls);
 
+    let outage = outage::Outage::new(live.trouble);
     spawn_local(async move {
         loop {
             // Nobody is signed in: there is nothing this browser may ask for yet.
             if session.with_untracked(|s| s.as_ref().is_some_and(api::Session::shut_out)) {
+                outage.over();
                 gloo_timers::future::sleep(RECONNECT).await;
                 continue;
             }
-            follow_home(live, session).await;
+            follow_home(live, session, outage).await;
             gloo_timers::future::sleep(RECONNECT).await;
         }
     });
@@ -678,25 +681,19 @@ fn live_url() -> Option<String> {
     Some(format!("{scheme}//{host}/api/ws"))
 }
 
-fn cant_reach(live: Live) {
-    live.trouble.set(Some(
-        "Cannot connect to Irori. Check that it is running.".to_owned(),
-    ));
-}
-
 /// Reads the socket until it closes. The caller waits and opens it again.
-async fn follow_home(live: Live, session: RwSignal<Option<api::Session>>) {
+async fn follow_home(live: Live, session: RwSignal<Option<api::Session>>, outage: outage::Outage) {
     use futures_util::StreamExt as _;
 
     let Some(url) = live_url() else {
-        cant_reach(live);
+        outage.began();
         return;
     };
     let mut socket = match gloo_net::websocket::futures::WebSocket::open(&url) {
         Ok(socket) => socket,
         Err(error) => {
             leptos::logging::error!("{error}");
-            cant_reach(live);
+            outage.began();
             notice_session(session).await;
             return;
         }
@@ -707,7 +704,7 @@ async fn follow_home(live: Live, session: RwSignal<Option<api::Session>>) {
             Ok(gloo_net::websocket::Message::Bytes(_)) => continue,
             Err(error) => {
                 leptos::logging::error!("{error}");
-                cant_reach(live);
+                outage.began();
                 notice_session(session).await;
                 return;
             }
@@ -718,7 +715,10 @@ async fn follow_home(live: Live, session: RwSignal<Option<api::Session>>) {
         };
         match message {
             irori_types::LiveMessage::Snapshot { home } => match serde_json::from_value(home) {
-                Ok(fetched) => show_home(live, fetched),
+                Ok(fetched) => {
+                    outage.over();
+                    show_home(live, fetched);
+                }
                 Err(error) => leptos::logging::error!("{error}"),
             },
             irori_types::LiveMessage::State { state, .. } => {
