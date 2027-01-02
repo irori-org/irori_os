@@ -7,9 +7,14 @@ name: Release
 # The `image` job then packs the same Linux binaries and extensions into the container image
 # `ghcr.io/<owner>/irori:<version>` (install/docker/Dockerfile), which the Home Assistant app runs.
 #
+# The `compose` job then adds `compose.yaml` to the release, naming that image.
+#
 # The release also carries `extensions.json`, which says which extension versions are in it, and the
-# last job adds those to the index Irori finds extension updates in. One extension is released
+# `index` job adds those to the index Irori finds extension updates in. One extension is released
 # without Irori by `release-extension.yml`, on a tag such as `ext-tplink-v0.3.1`.
+#
+# When `irori-types` and `irori-protocol` have a version crates.io doesn't, the last two jobs publish
+# it, after a person approves (CONTRIBUTING.md, "Publishing the crates").
 #
 # A release can also be started from the GitHub web UI: 'Draft a new release', type a NEW tag
 # (e.g. `v0.4.1`, which GitHub creates on publish) and pick the commit/branch it points at.
@@ -23,7 +28,7 @@ on:
   push:
     tags: ["v*"]
 
-# Only the release job writes (it creates the Release); every other job just reads.
+# Each job that writes asks for it itself; every other job just reads.
 permissions:
   contents: read
 
@@ -383,3 +388,104 @@ jobs:
           push-to-registry: true
           # A storage record would need `artifact-metadata: write`; the attestation doesn't.
           create-storage-record: false
+
+  # After the image, because whoever downloads the file pulls it. Nothing waits for this job.
+  compose:
+    name: Add the Docker Compose file to the release
+    needs: [release, image]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Name this release's image in the file and upload it
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: .github/scripts/attach-compose.sh "$GITHUB_REF_NAME"
+
+  # Whether the crates extensions build against have a new version, and whether it is fit to
+  # publish. It compiles them, so it can't get a crates.io token; the job below gets one and
+  # compiles nothing. Nothing else waits for these two jobs.
+  crates:
+    name: Check whether the crates have a new version
+    needs: release
+    if: ${{ !contains(github.ref_name, '-') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read # to read the environment
+    outputs:
+      new: ${{ steps.new.outputs.crates }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      - name: Look for versions crates.io doesn't have
+        id: new
+        run: |
+          set -euo pipefail
+          crates="$(.github/scripts/crates-to-publish.sh)"
+          echo "crates=$crates" >>"$GITHUB_OUTPUT"
+      # GitHub makes an environment that doesn't exist, without reviewers, when a job names it. The
+      # job below would then publish without asking anyone.
+      - name: Check that publishing waits for a person
+        if: steps.new.outputs.crates != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          rules="$(gh api "repos/$GITHUB_REPOSITORY/environments/crates-io" \
+            --jq '[.protection_rules[] | select(.type == "required_reviewers")] | length')" || rules=0
+          if [[ "$rules" == 0 ]]; then
+            echo "::error::the environment 'crates-io' is missing or has no required reviewers; see \"Publishing the crates\" in CONTRIBUTING.md"
+            exit 1
+          fi
+      - name: Build an extension against the crates as they would be published
+        if: steps.new.outputs.crates != ''
+        run: cargo xtask check-crates --release "${GITHUB_REF_NAME#v}"
+
+  # Publishing can't be undone, so this waits until a reviewer of the environment approves it.
+  # crates.io gives a token only to this workflow file in this environment (Trusted Publishing); no
+  # token is stored. Renaming either needs the same change on crates.io.
+  publish-crates:
+    name: Publish the crates to crates.io
+    needs: crates
+    if: needs.crates.outputs.new != ''
+    runs-on: ubuntu-latest
+    environment:
+      name: crates-io
+      url: https://crates.io/crates/irori-protocol
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      # Asked again: if this job published one crate and failed, running it again does the other.
+      - name: Look for versions crates.io doesn't have
+        id: new
+        run: |
+          set -euo pipefail
+          crates="$(.github/scripts/crates-to-publish.sh)"
+          echo "crates=$crates" >>"$GITHUB_OUTPUT"
+      - name: Get a token from crates.io that expires in 30 minutes
+        if: steps.new.outputs.crates != ''
+        id: auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+      # `--no-verify`: the job above built them, and here a dependency's build script could read the
+      # token.
+      - name: Publish
+        if: steps.new.outputs.crates != ''
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+          CRATES: ${{ steps.new.outputs.crates }}
+        run: |
+          set -euo pipefail
+          read -r -a crates <<<"$CRATES"
+          cargo publish --locked --no-verify "${crates[@]/#/--package=}"

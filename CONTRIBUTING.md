@@ -137,6 +137,21 @@ Zigbee2MQTT:
 The extension's tests fail if the lockfile is for another version, or if a package in it has no
 checksum. To change the version of pnpm itself, run `corepack use pnpm@<version>` in the folder.
 
+### The install files
+
+The version in the install files needs no change after a release. The release workflow adds a
+`compose.yaml` that names the new image to each release, and the docs link to the newest one. The
+file in this repository says `latest`. If the workflow's `image` or `compose` job fails, run it
+again: until then the newest release has no `compose.yaml` and the docs' download fails. Once the
+image exists, you can also add the file by hand:
+
+```sh
+GH_REPO=irori-org/irori_os .github/scripts/attach-compose.sh v1.10.0
+```
+
+The Home Assistant app's version is set by hand, in the app's own repository
+([install/home-assistant/README.md](install/home-assistant/README.md)).
+
 ### The extension crates' version
 
 `irori-types` and `irori-protocol` share one version, separate from Irori's. If
@@ -157,21 +172,55 @@ extension, such as a renamed JSON field; the fixtures and
 [docs/specs/protocols.md](docs/specs/protocols.md) cover that. It also does not see that an addition
 needs a newer Irori than the changelog's row says. That raises the middle number too.
 
-The crates go to [crates.io](https://crates.io). Nothing is published yet. A maintainer publishes a
-version by hand. A new middle number is published from the tag of the Irori release its changelog
-row starts at, not from `main`, which may already have changes that release doesn't know:
+### Publishing the crates
 
-```sh
-git switch --detach v1.10.0   # the release the row starts at
-cargo publish -p irori-types -p irori-protocol --dry-run   # then again without --dry-run
-```
+The crates go to [crates.io](https://crates.io). Publishing can't be undone: a version there can be
+withdrawn from new use, not replaced.
 
-From then on CI compares every change with that version. Afterwards, take "(not yet published)" out
-of the version's title in the changelog on `main`. Publish before raising
-`crates/irori-types/next-release`: until crates.io has the version, `check-crates` requires its new
-row to start at the release in that file.
+When Irori is released and the crates have a version crates.io doesn't, the release workflow checks
+it and then waits. A reviewer approves it on the workflow run's page: **Review deployments** →
+`crates-io` → **Approve and deploy**. Pre-releases of Irori never publish the crates.
 
-Publishing can't be undone: a version on crates.io can be withdrawn from new use, not replaced.
+- Approve before raising `crates/irori-types/next-release`: until crates.io has a new middle number,
+  `check-crates` requires its changelog row to start at the release in that file.
+- Afterwards, take "(not yet published)" out of the version's title in the changelog on `main`. From
+  then on CI compares every change with that version.
+- The run stays open while it waits, and GitHub can't run its other failed jobs again until it ends.
+  A rejected publish marks the run as failed; the Irori release is not affected.
+- If publishing fails partway, run the failed job again. It publishes only what is missing.
+
+#### Setting it up (once)
+
+crates.io accepts a crate's first version only from a person, so until this is done the workflow
+skips the crates with a warning. Keep this order: a publisher registered before the environment has
+reviewers could publish without approval.
+
+1. Sign in to crates.io, confirm your email address, and make an
+   [API token](https://crates.io/settings/tokens) that expires in a day, with the scope
+   `publish-new`. Publish 0.1.0 from the release its changelog row starts at:
+
+   ```sh
+   git switch --detach v1.10.0
+   cargo publish --locked -p irori-types -p irori-protocol --dry-run
+   cargo login      # paste the token
+   cargo publish --locked -p irori-types -p irori-protocol
+   cargo logout
+   ```
+
+   Revoke the token on crates.io. Add a second owner to both crates, so one lost account doesn't
+   lock them.
+2. On GitHub, in the repository's Settings → Environments, make the environment `crates-io`:
+   - **Required reviewers**: who may approve. Leave "Prevent self-review" off if the person who
+     pushes the tag may also approve.
+   - **Deployment branches and tags**: "Selected branches and tags", with one rule for the tag
+     `v*`.
+   - Turn off "Allow administrators to bypass configured protection rules".
+3. On crates.io, for **each** of the two crates: Settings → Trusted Publishing → Add → GitHub, with
+   owner `irori-org`, repository `irori_os`, workflow `release.yml` and environment `crates-io`.
+   Then turn on "Require trusted publishing for all new versions".
+4. Take "(not yet published)" out of the changelog, and only then raise `next-release`.
+
+### Keep the checks
 
 Never weaken a check to make a change pass:
 
