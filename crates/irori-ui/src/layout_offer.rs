@@ -1,8 +1,8 @@
 //! The floors and rooms an extension proposes (`docs/specs/protocols.md` §6.9): a bridge to
 //! another home system knows how that home is divided, and the owner can bring it over in one
-//! step. Shown on the extension's "+ Add device" step, above what it found, so the rooms exist
-//! before its devices are added and each lands in its own. Draws nothing while there's nothing
-//! to bring, which is every extension that doesn't propose a layout.
+//! step. Shown in the extension's settings window, above its form. Devices can be added before or
+//! after: one already in the home goes to its room when that room is imported. Draws nothing while
+//! there's nothing to bring, which is every extension that doesn't propose a layout.
 
 use irori_types::{ExtensionId, SuggestedLayout};
 use leptos::prelude::*;
@@ -71,6 +71,8 @@ pub fn LayoutOffer(extension: ExtensionId) -> impl IntoView {
     };
     let busy = RwSignal::new(false);
     let trouble = RwSignal::new(None::<String>);
+    // What was imported since the window opened: the prompt itself is gone by then.
+    let imported = RwSignal::new(None::<String>);
     let accept = {
         let extension = extension.clone();
         move |shown: SuggestedLayout| {
@@ -81,17 +83,32 @@ pub fn LayoutOffer(extension: ExtensionId) -> impl IntoView {
                 match crate::api::accept_layout(&extension, &shown).await {
                     // Busy until the page has the new home, so the old prompt can't be clicked
                     // again.
-                    Ok(()) => crate::reload(live).await,
-                    Err(why) => trouble.set(Some(format!("Could not import them: {why}"))),
+                    Ok(()) => {
+                        crate::reload(live).await;
+                        let _ = imported.try_set(Some(counted(&shown)));
+                    }
+                    Err(why) => {
+                        let _ = trouble.try_set(Some(format!("Could not import them: {why}")));
+                    }
                 }
-                busy.set(false);
+                // The window may be closed by now.
+                let _ = busy.try_set(false);
             });
         }
     };
 
     move || {
         let Some((name, layout)) = proposal.get() else {
-            return ().into_any();
+            return imported
+                .get()
+                .map(|what| {
+                    view! {
+                        <p class="layout-imported muted small" role="status">
+                            {format!("Imported {what}.")}
+                        </p>
+                    }
+                })
+                .into_any();
         };
         let accept = accept.clone();
         let shown = layout.clone();
