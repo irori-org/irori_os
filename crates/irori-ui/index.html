@@ -335,7 +335,9 @@
     @media (max-width: 720px) {
       .shell, .shell.folded { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
       .sidebar { position: static; height: auto; flex-direction: row; align-items: center;
-                 padding: .5rem .75rem; border-right: none; border-bottom: 1px solid var(--line); }
+                 padding: .5rem .75rem; border-right: none; border-bottom: 1px solid var(--line);
+                 /* Its links' layers stay its own: a window opens over them. */
+                 isolation: isolate; }
       .sidebar-top { margin: 0; flex: none; }
       .sidebar nav { flex: 1; min-width: 0; flex-direction: row; overflow-x: auto;
                      scrollbar-width: none; }
