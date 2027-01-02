@@ -271,6 +271,9 @@ pub fn states(value: &Value) -> HashMap<String, HaState> {
 pub struct Bridged {
     pub description: EntityDescription,
     pub entity_id: String,
+    /// What it's called when Home Assistant has it on no device: the name of the device it's
+    /// given here ([`device_alone`]).
+    pub alone: Option<Name>,
 }
 
 impl Bridged {
@@ -405,8 +408,10 @@ pub fn plan_keeping(
             {
                 // Brought over in an earlier run: it waits in the home for its state.
                 unloaded_entities.insert(unique_id);
-                unloaded_devices
-                    .extend(device.and_then(|d| UniqueId::try_from(d.id.as_str()).ok()));
+                unloaded_devices.extend(match device {
+                    Some(device) => UniqueId::try_from(device.id.as_str()).ok(),
+                    None => alone_id(entity),
+                });
             }
             continue;
         };
@@ -513,6 +518,12 @@ pub fn plan_keeping(
                 && let Some(before) = known.get(&entity.entity_id)
             {
                 bridged.description.name = before.description.name.clone();
+                if bridged.alone.is_some() && before.alone.is_some() {
+                    bridged.alone = before.alone.clone();
+                }
+            }
+            if let Some(name) = &bridged.alone {
+                described.push(device_alone(entity, name.clone(), &areas)?);
             }
             Some(bridged)
         })
@@ -644,6 +655,30 @@ fn describe_device(
     Some(description)
 }
 
+/// What the device of an entity on no Home Assistant device is known by.
+fn alone_id(entity: &HaEntity) -> Option<UniqueId> {
+    UniqueId::try_from(format!("entity-{}", entity.id)).ok()
+}
+
+/// The device an entity on no Home Assistant device is given here: a calendar, a to-do list, a
+/// helper. A person adds devices, so without one it would be in the home unasked, with no way to
+/// remove it.
+fn device_alone(
+    entity: &HaEntity,
+    label: Name,
+    areas: &HashMap<&str, &HaArea>,
+) -> Option<DeviceDescription> {
+    let description = DeviceDescription::new(alone_id(entity)?, label).with_suggested_area(
+        entity
+            .area_id
+            .as_deref()
+            .and_then(|id| areas.get(id))
+            .and_then(|area| name(&area.name)),
+    );
+    description.validate().ok()?;
+    Some(description)
+}
+
 fn describe_entity(
     entity: &HaEntity,
     device: Option<&HaDevice>,
@@ -664,7 +699,15 @@ fn describe_entity(
             .and_then(name)
             .or_else(|| name(&entity.entity_id)),
     };
-    let device_unique_id = device.and_then(|d| UniqueId::try_from(d.id.as_str()).ok());
+    // On no device, it is the main feature of its own, and goes by that one's name.
+    let (label, alone) = match device {
+        Some(_) => (label, None),
+        None => (None, Some(label?)),
+    };
+    let device_unique_id = match device {
+        Some(device) => UniqueId::try_from(device.id.as_str()).ok(),
+        None => alone_id(entity),
+    };
     if label.is_none() && device_unique_id.is_none() {
         return None;
     }
@@ -686,6 +729,7 @@ fn describe_entity(
     Some(Bridged {
         description,
         entity_id: entity.entity_id.clone(),
+        alone,
     })
 }
 
@@ -1791,9 +1835,77 @@ mod tests {
             widened.entities[1].description.entity_category,
             Some(EntityCategory::Diagnostic)
         );
+        // On no device in Home Assistant, it has one of its own here, and that one's name.
         let loose = &widened.entities[3].description;
-        assert_eq!(loose.device_unique_id, None);
-        assert_eq!(loose.name.as_ref().map(Name::as_str), Some("Loose light"));
+        assert_eq!(loose.name, None);
+        let device = widened
+            .devices
+            .iter()
+            .find(|device| Some(&device.unique_id) == loose.device_unique_id.as_ref())
+            .expect("a device of its own");
+        assert_eq!(device.name.as_str(), "Loose light");
+    }
+
+    /// Irori 1.10.0 as released leaves an entity already in the home as it was when it is given a
+    /// device, and its values no longer arrive. Builds since are `1.10.0-dev` until the next
+    /// release has its number; from then on the manifest has to ask for it.
+    #[test]
+    fn the_next_release_is_required_once_it_has_a_number() {
+        let next = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../crates/irori-types/next-release");
+        let next = std::fs::read_to_string(next).expect("next-release");
+        let manifest = include_str!("../irori-extension.toml");
+        assert!(
+            next.trim() == "1.10.0" || !manifest.contains("\nirori = \">=1.10.0\"\n"),
+            "raise `irori` in irori-extension.toml to >={}",
+            next.trim()
+        );
+    }
+
+    /// A calendar on no device waits to be added like any device: it has one of its own, in the
+    /// room Home Assistant has it in, and it keeps its name while its integration reloads.
+    #[test]
+    fn a_calendar_on_no_device_gets_one() {
+        let mut registry = Registry {
+            areas: list(&json!([{ "area_id": "hall", "name": "Hall" }])),
+            entities: list(&json!([{
+                "id": "c1", "entity_id": "calendar.family", "platform": "google",
+                "area_id": "hall",
+            }])),
+            ..Registry::default()
+        };
+        registry.states.insert(
+            "calendar.family".into(),
+            HaState {
+                state: "off".into(),
+                attributes: attrs(json!({ "friendly_name": "Family" })),
+            },
+        );
+        let first = plan(&registry, &settings());
+        assert_eq!(first.devices.len(), 1);
+        let device = &first.devices[0];
+        assert_eq!(device.unique_id.as_str(), "entity-c1");
+        assert_eq!(device.name.as_str(), "Family");
+        assert_eq!(
+            device.suggested_area.as_ref().map(Name::as_str),
+            Some("Hall")
+        );
+        let calendar = &first.entities[0].description;
+        assert_eq!(calendar.unique_id.as_str(), "c1", "the same as before");
+        assert_eq!(calendar.device_unique_id.as_ref(), Some(&device.unique_id));
+
+        registry.states.clear();
+        let known = first
+            .entities
+            .iter()
+            .map(|b| (b.entity_id.clone(), b.clone()))
+            .collect();
+        let reloading = plan_keeping(&registry, &settings(), &known, &BTreeSet::new());
+        assert_eq!(reloading.devices, first.devices);
+        // After a restart of Irori nothing is known but the ids: it isn't gone.
+        let before = BTreeSet::from(["c1".to_owned()]);
+        let started = plan_keeping(&registry, &settings(), &HashMap::new(), &before);
+        assert!(started.unloaded_devices.contains(&device.unique_id));
     }
 
     #[test]
@@ -2052,6 +2164,7 @@ mod tests {
             description: EntityDescription::new(UniqueId::try_from("x").expect("id"), caps)
                 .with_name(name("X")),
             entity_id: entity_id.into(),
+            alone: None,
         }
     }
 

@@ -118,6 +118,9 @@ pub(crate) struct Home {
     /// and the id is theirs again if they come back: nobody else is given it meanwhile.
     /// `settings.gone` says the same for whole devices, and survives a restart; this doesn't.
     kept: HashMap<Key, Kept>,
+    /// Devices in the home because an entity that already was is now said to be on them, until
+    /// `devices.toml` says they are added ([`Self::adopted`]).
+    adopted: BTreeSet<DeviceId>,
 }
 
 /// An entity its protocol took away on its own: the id it had, and the device it was on, so
@@ -263,6 +266,7 @@ impl Home {
         protocol.as_str() != SYSTEM_PROTOCOL
             && self.settings.ask_before_adding
             && !self.settings.devices.contains_key(id)
+            && !self.adopted.contains(id)
     }
 
     /// Whether an entity's history stays although it has left the home: its device was handed
@@ -310,6 +314,12 @@ impl Home {
     /// Lets go of what's kept for these entities: they have been forgotten for good.
     pub fn release_kept(&mut self, entities: &[EntityId]) {
         self.kept.retain(|_, kept| !entities.contains(&kept.id));
+    }
+
+    /// The devices in the home because an entity that already was is now said to be on them, and
+    /// `devices.toml` doesn't say so yet.
+    pub fn adopted(&self) -> &BTreeSet<DeviceId> {
+        &self.adopted
     }
 
     /// Every device found but not in the home, in id order.
@@ -650,6 +660,8 @@ impl Home {
             return vec![];
         }
         self.settings = settings;
+        self.adopted
+            .retain(|id| !self.settings.devices.contains_key(id));
         let mut events = Vec::new();
 
         // In and out of the home first, so the renames below only touch what's in it.
@@ -1010,8 +1022,21 @@ impl Home {
                 "entity `{unique_id}` is a {kind}, but the manifest's entity_kinds does not list {kind}"
             )));
         }
+        // What it does to the home before the entity itself is described.
+        let mut first = Vec::new();
         if let Some(device) = &description.device_unique_id {
             let device_id = device_id_for(protocol, device);
+            // In the home already, on no device, and now its protocol says it has one. Holding
+            // the device would take away what is there, so the device comes in instead.
+            if self.found.contains_key(&device_id)
+                && self
+                    .entity_id(protocol, unique_id)
+                    .and_then(|id| self.entities.get(id))
+                    .is_some_and(|entity| entity.device_id.is_none() && entity.id.kind() == kind)
+            {
+                self.adopted.insert(device_id.clone());
+                first = self.admit(&device_id, stamp);
+            }
             if let Some(found) = self.found.get_mut(&device_id) {
                 self.found_entities
                     .insert((protocol.clone(), unique_id.clone()), device_id);
@@ -1085,13 +1110,12 @@ impl Home {
             entity.description = description.description;
             entity.table = description.table;
             entity.device_id = device_id;
-            let mut events = if *entity == before {
-                vec![]
-            } else {
-                vec![Event::EntityUpdated {
+            let mut events = first;
+            if *entity != before {
+                events.push(Event::EntityUpdated {
                     entity: entity.clone(),
-                }]
-            };
+                });
+            }
             // If its abilities shrank (e.g. a firmware update removed RGB), a stored value that
             // no longer fits is forgotten: unknown until the protocol reports again.
             let entity = self.entities[&id].clone();
@@ -1422,6 +1446,7 @@ impl Home {
     /// adding it back is like adding it the first time. A device that's already only found stays
     /// found.
     pub fn forget_device(&mut self, id: &DeviceId) -> Result<Vec<Event>, Rejected> {
+        self.adopted.remove(id);
         if self.devices.contains_key(id) {
             return Ok(self.hold(id));
         }
@@ -2387,6 +2412,70 @@ mod tests {
             id(&right, "same-handle"),
             "hash must include the protocol, not only the handle"
         );
+    }
+
+    /// An entity in the home on no device, whose protocol now gives it one, is still in the home
+    /// as it was, and its device with it. One that wasn't in the home waits like any other, and
+    /// one a person removes stays out.
+    #[test]
+    fn an_entity_already_in_the_home_brings_its_new_device_in() {
+        let mut home = Home::default();
+        home.settle(asking(&[]));
+        home.describe_entity(
+            &protocol(),
+            ALL,
+            entity("list", Some("Shopping"), None, dimmable()),
+            &stamp(0),
+        )
+        .expect("on no device");
+        let before = home.entities().next().expect("in the home").id.clone();
+        home.report_state(
+            &protocol(),
+            report("list", Some(light(true, Some(10)))),
+            &stamp(1),
+        )
+        .expect("report");
+        let value = home.state(&before).expect("a state").state.clone();
+
+        let with_device = |home: &mut Home, unique: &str, at: i64| {
+            let own = format!("own-{unique}");
+            home.describe_device(&protocol(), device(&own, "Shopping"))
+                .expect("device");
+            home.describe_entity(
+                &protocol(),
+                ALL,
+                entity(unique, None, Some(&own), dimmable()),
+                &stamp(at),
+            )
+            .expect("entity")
+        };
+        let events = with_device(&mut home, "list", 2);
+        assert!(matches!(events[0], Event::DeviceAdded { .. }), "{events:?}");
+        with_device(&mut home, "other", 3);
+        let id = device_id_for(&protocol(), &uid("own-list"));
+        let now = home.entity(&before).expect("the same id");
+        assert_eq!(now.device_id.as_ref(), Some(&id));
+        assert_eq!(now.name.as_str(), "Shopping");
+        assert_eq!(home.state(&before).expect("a state").state, value);
+        assert_eq!(home.entities().count(), 1, "the other one waits");
+        assert!(home.adopted().contains(&id));
+
+        // An unrelated edit before it is written down doesn't take it out again.
+        home.settle(asking(&["lamp"]));
+        assert!(home.entity(&before).is_some());
+        // Written down, it is a device like any other.
+        home.settle(asking(&["own-list"]));
+        assert!(home.adopted().is_empty());
+
+        home.forget_device(&id).expect("removed");
+        home.settle(asking(&[]));
+        with_device(&mut home, "list", 4);
+        assert_eq!(
+            home.entities().count(),
+            0,
+            "removed by a person: it stays out"
+        );
+        assert_eq!(home.held_devices().len(), 2);
     }
 
     /// Two handles that differ only in case would share an id. Refused with a reason, rather

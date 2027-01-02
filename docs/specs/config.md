@@ -125,6 +125,11 @@ a room) is the same decision — that device is in the home. Earlier versions of
 `added = true` for every device already in the home, so a home kept its devices across the change
 to adding them by hand.
 
+An entity without a device is in the home as soon as its extension describes it, because there is
+no device to add. When the extension later gives such an entity a device, the device joins with
+it: Irori writes `added = true` for it, and a spot the entity has on the floorplan becomes the
+device's.
+
 **Add all** on an extension's screen adds every device it has found at once, and **Add selected**
 the ones ticked, in one edit of this file (`POST /api/devices/add`, [api.md](api.md) §3): the
 same `added = true`, written once for the lot rather than once per device. It touches no other extension's devices.

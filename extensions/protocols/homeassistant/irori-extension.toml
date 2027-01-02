@@ -1,8 +1,11 @@
 [extension]
 id = "homeassistant"
 name = "Home Assistant"
-version = "0.10.1"
+version = "0.11.0"
 irori = ">=1.10.0"
+# Raise this to 1.11.0 together with `crates/irori-types/next-release` (a test says so): the
+# released 1.10.0 does not keep an entity already in the home when it is given a device, and 0.11.0
+# gives calendars, lists and helpers one.
 # 1.9.0 is the first core that reads `answers`, `tidies_up` and `history` below, passes on other
 # extensions' questions (bringing an automation over) and asks a bridge for history from before it
 # recorded an entity; an older one refuses this manifest. 1.7.0 is the first core that takes rooms and floors an extension proposes (`suggest_layout`) and

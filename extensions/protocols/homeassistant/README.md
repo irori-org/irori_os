@@ -74,7 +74,12 @@ By default, entities that:
   Assistant lists as devices. Naming their integration (`hassio`, `backup`, `hacs`) in
   `include_integrations` brings them over.
 
-The network map draws them too: Home Assistant between Irori and its devices, each device hanging
+Like every device, each waits under **+ Add device** until you add it. What Home Assistant has on
+no device (a calendar, a to-do list, a helper) is offered there as a device of its own, by its own
+name, and can be removed like one. Before version 0.11 these came into the home unasked: the ones
+already in your home stay, with their name and history, until you remove them.
+
+The network map draws the devices too: Home Assistant between Irori and its devices, each device hanging
 off the one Home Assistant says it's reached through (a Hue bridge, Zigbee2MQTT), over Zigbee,
 Bluetooth or the home's network when Home Assistant knows its address there. Online services it
 lists as devices (the weather, the sun) are drawn over the internet.
