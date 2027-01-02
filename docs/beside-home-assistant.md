@@ -88,9 +88,8 @@ shell on the machine (`ssh`) and `sudo`.
    so type `http://127.0.0.1:8123`, which is equivalent, and enter the token again: a new
    address always asks for it.
 
-   Then open the extension's settings again to import Home Assistant's floors and rooms, and add
-   its devices under **+ Add device**. The order does not matter: a device goes to its room as
-   soon as that room is there.
+   Then open **+ Add device** → **Home Assistant**. Import its floors and rooms first, so that
+   each device you add goes directly to its room.
 
 ### Reaching Irori without a tunnel
 

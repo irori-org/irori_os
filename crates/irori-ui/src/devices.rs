@@ -1021,6 +1021,13 @@ fn ProtocolStep(id: ExtensionId, #[prop(into)] on_back: Callback<()>) -> impl In
         });
     };
     let add_all = move || add_together(addable.get_untracked(), true);
+    let rooms_first = {
+        let id = id.clone();
+        Memo::new(move |_| {
+            live.home
+                .with(|home| crate::layout_offer::offered(home, &id))
+        })
+    };
 
     let back = move |_| on_back.run(());
     let protocol = id.clone();
@@ -1080,6 +1087,10 @@ fn ProtocolStep(id: ExtensionId, #[prop(into)] on_back: Callback<()>) -> impl In
             }
 
             <div class="found">
+                <crate::layout_offer::LayoutOffer
+                    extension=id.clone()
+                    first=Signal::derive(move || !addable.with(Vec::is_empty))
+                />
                 <div class="found-head">
                     <h4>
                         {move || if cloud() {
@@ -1135,9 +1146,14 @@ fn ProtocolStep(id: ExtensionId, #[prop(into)] on_back: Callback<()>) -> impl In
                             } else if !all.is_empty() {
                                 let count = all.len();
                                 view! {
+                                    // One main button at a time: the rooms come first.
                                     <button
                                         type="button"
-                                        class="primary"
+                                        class=move || if rooms_first.get() {
+                                            "quiet-button"
+                                        } else {
+                                            "primary"
+                                        }
                                         on:click=move |_| add_all()
                                     >
                                         {format!("Add all ({count})")}

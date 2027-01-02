@@ -30,7 +30,8 @@ Home Assistant's setup changes.
   this extension's settings, also while Irori wasn't running. It keeps the ids it brought over in
   its own store for that. An entity Home Assistant lists but hasn't loaded yet stays.
 - **Proposes Home Assistant's floors and rooms**, by name, for the owner to bring over in one
-  step from the extension's settings. Devices land in their rooms once those exist.
+  step under **+ Add device**, best before adding the devices. Devices land in their rooms once
+  those exist.
 - **Lists what it doesn't bring over** on the extension's page: an entity Irori couldn't take
   (a water heater whose modes Irori's don't include), with the reason, and kinds Irori doesn't
   have (Home Assistant's voice pipeline: `tts`, `stt`, `conversation`…).

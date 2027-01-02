@@ -353,8 +353,7 @@ pub fn Extensions() -> impl IntoView {
                     on_close=move || settings_open.set(None)
                 >
                     {ExtensionId::try_from(id.as_str()).ok().map(|id| view! {
-                        <crate::devices::AccountActions id=id.clone() />
-                        <crate::layout_offer::LayoutOffer extension=id />
+                        <crate::devices::AccountActions id=id />
                     })}
                     <SettingsForm
                         id=id.clone()

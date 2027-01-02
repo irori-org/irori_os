@@ -852,7 +852,8 @@ The owner's home (`GET /api/home`, [api.md](api.md) §3) shows the proposal on t
 `suggested_layout`, holding only the floors and rooms the home doesn't have by those names yet,
 matched as a `suggested_area` is (trimmed, ignoring case; [config.md](config.md) §5). Once the home
 has them all the field is gone, so an extension that never proposes anything looks exactly as it
-did. The page offers it in the extension's settings. A room the owner removes later is proposed again while the protocol still names it.
+did. The page offers it above the devices the extension found, as the step to take before adding
+them. A room the owner removes later is proposed again while the protocol still names it.
 
 Accepting (`POST /api/extensions/{id}/layout`) carries what the owner was shown, and makes the
 missing floors and rooms that are both in it and still proposed, in one edit of `areas.toml`, each

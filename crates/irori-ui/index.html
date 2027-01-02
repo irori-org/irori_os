@@ -3591,8 +3591,22 @@
     .layout-offer { display: flex; gap: .8rem; align-items: center; flex-wrap: wrap;
                     padding: .7rem .8rem; margin-bottom: .6rem; background: var(--card);
                     border: 1px dashed var(--ember); border-radius: .5rem; }
-    .layout-offer-text { flex: 1 1 16rem; min-width: 0; }
+    /* With devices to add below it, it is the step to take first. */
+    .layout-offer.first { margin-bottom: 1.1rem; border: 1px solid var(--ember);
+                    background: color-mix(in srgb, var(--ember) 7%, var(--card));
+                    animation: layout-first 900ms var(--ease-out) 250ms 1 backwards; }
+    @keyframes layout-first {
+      from { box-shadow: 0 0 0 0 color-mix(in srgb, var(--ember) 45%, transparent); }
+      to { box-shadow: 0 0 0 .7rem transparent; }
+    }
+    @media (prefers-reduced-motion: reduce) { .layout-offer.first { animation: none; } }
+    .layout-first { margin-bottom: .3rem; font: 500 .7rem var(--mono); letter-spacing: .08em;
+                    text-transform: uppercase; color: var(--ember); }
+    .layout-first .about { border-color: currentColor; color: inherit; }
+    .layout-first .about-pop { font-family: var(--sans); letter-spacing: normal;
+                    text-transform: none; }
     .layout-imported { margin: 0 0 .6rem; }
+    .layout-offer-text { flex: 1 1 16rem; min-width: 0; }
     .layout-offer-text p { margin: 0; }
     .layout-offer-text p + p { margin-top: .25rem; }
     /* The sensors whose statistics can be imported: under the offer, across its whole width. */
