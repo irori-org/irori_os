@@ -3599,27 +3599,70 @@
                           transition: translate var(--dur-fast) var(--ease-out), color var(--dur-fast); }
     .home-card .device-card-inner:hover .home-chevron { color: var(--ember); translate: 3px 0; }
 
-    /* Between the two steps (transition.rs `step`): the step being left slides away and the
-       next comes in from the side it's going to, while the picked card and the heading become
-       each other. The page behind stays still. */
-    html[data-nav^="step"]::view-transition-group(root),
-    html[data-nav^="step"]::view-transition-group(page) { animation: none; }
+    /* Between two steps of a window (transition.rs `step`): the welcome and Add device. One thing
+       at a time: the step being left goes, and only then does the window take its new size and
+       the next step come in, from the side it's going to. The two are never readable at once.
+       The picked card and the heading become each other on the way. */
+    html[data-nav^="step"] { --step-wait: var(--dur-fast); }
+    /* The page behind is part of the still picture: with a name of its own it would be drawn
+       over the dimmed backdrop for as long as the change lasts. */
+    html[data-nav^="step"] :is(main, .floorplan .canvas) { view-transition-name: none; }
     html[data-nav^="step"]::view-transition-old(root),
-    html[data-nav^="step"]::view-transition-new(root),
-    html[data-nav^="step"]::view-transition-old(page),
-    html[data-nav^="step"]::view-transition-new(page) { animation: none; }
-    html[data-nav^="step"]::view-transition-group(add-hero) {
-        animation-duration: var(--dur-expressive); animation-timing-function: var(--ease-emphasized); }
+    html[data-nav^="step"]::view-transition-new(root) { animation: none; }
+    /* The window is drawn here and not from its picture, which would stretch as it resizes. What
+       it keeps from step to step (its heading, the dots) travels along with it. */
+    html[data-nav^="step"] :is(.modal:has(.add-step), .welcome-card) {
+        view-transition-name: step-frame; transition: none; }
+    html[data-nav^="step"] .modal:has(.add-step) .modal-head { view-transition-name: step-head; }
+    html[data-nav^="step"] .welcome-dots { view-transition-name: step-dots; }
+    /* A window's list scrolls: its picture is what shows of it, not the whole list. */
+    html[data-nav^="step"] .modal-body:has(.add-step) { view-transition-name: add-step; }
+    html[data-nav^="step"] .modal-body .add-step { view-transition-name: none; }
+    html[data-nav^="step"]::view-transition-group(*) {
+        animation-duration: var(--dur-expressive); animation-delay: var(--step-wait);
+        animation-timing-function: var(--ease-emphasized); animation-fill-mode: both; }
+    html[data-nav^="step"]::view-transition-group(step-frame) {
+        box-sizing: border-box; background: var(--card); border: 1px solid var(--line);
+        border-radius: .75rem; box-shadow: 0 1.5rem 3rem rgba(28, 23, 20, .18); }
+    html[data-nav^="step"]::view-transition-image-pair(step-frame) { display: none; }
+    html[data-nav^="step"]::view-transition-old(step-head),
+    html[data-nav^="step"]::view-transition-old(step-dots) { display: none; }
+    html[data-nav^="step"]::view-transition-new(step-head),
+    html[data-nav^="step"]::view-transition-new(step-dots) { animation: none; }
+    /* Each picture keeps its own size while the window changes. */
+    html[data-nav^="step"]::view-transition-old(add-step),
+    html[data-nav^="step"]::view-transition-new(add-step),
+    html[data-nav^="step"]::view-transition-old(add-hero),
+    html[data-nav^="step"]::view-transition-new(add-hero),
+    html[data-nav^="step"]::view-transition-new(step-head),
+    html[data-nav^="step"]::view-transition-new(step-dots) {
+        height: 100%; object-fit: none; object-position: center top; }
+    /* Cut to the window as it is at that moment: nothing hangs out of it while it grows. The
+       margin is the window's own padding, for the step to slide through. */
+    html[data-nav^="step"]::view-transition-image-pair(add-step) {
+        overflow: clip; overflow-clip-margin: 1.25rem; }
+    /* Add device's picture has the padding in it already. */
+    html[data-nav^="step"]:has(.modal .add-step)::view-transition-image-pair(add-step) {
+        overflow-clip-margin: 0px; }
+    /* The card and the heading start at the same corner. The one goes, and the other comes in
+       on its way to its place. */
+    html[data-nav^="step"]::view-transition-old(add-hero) {
+        object-position: left top; animation: step-gone var(--step-wait) ease-in both; }
+    html[data-nav^="step"]::view-transition-new(add-hero) {
+        object-position: left top;
+        animation: step-come var(--dur-expressive) var(--ease-emphasized) var(--step-wait) both; }
     html[data-nav="step-in"]::view-transition-old(add-step) {
-        animation: step-away-left var(--dur-layout) var(--ease-out) both; }
+        animation: step-away-left var(--step-wait) ease-in both; }
     html[data-nav="step-in"]::view-transition-new(add-step) {
-        animation: step-from-right var(--dur-expressive) var(--ease-emphasized) both; }
+        animation: step-from-right var(--dur-expressive) var(--ease-emphasized) var(--step-wait) both; }
     html[data-nav="step-out"]::view-transition-old(add-step) {
-        animation: step-away-right var(--dur-layout) var(--ease-out) both; }
+        animation: step-away-right var(--step-wait) ease-in both; }
     html[data-nav="step-out"]::view-transition-new(add-step) {
-        animation: step-from-left var(--dur-expressive) var(--ease-emphasized) both; }
-    @keyframes step-away-left { to { opacity: 0; translate: -2rem 0; } }
-    @keyframes step-away-right { to { opacity: 0; translate: 2rem 0; } }
+        animation: step-from-left var(--dur-expressive) var(--ease-emphasized) var(--step-wait) both; }
+    @keyframes step-gone { to { opacity: 0; } }
+    @keyframes step-come { from { opacity: 0; } }
+    @keyframes step-away-left { to { opacity: 0; translate: -1rem 0; } }
+    @keyframes step-away-right { to { opacity: 0; translate: 1rem 0; } }
     @keyframes step-from-right { from { opacity: 0; translate: 2rem 0; } }
     @keyframes step-from-left { from { opacity: 0; translate: -2rem 0; } }
 
@@ -3712,6 +3755,8 @@
     @media (max-width: 40rem) {
       .modal-backdrop { padding: 0; align-items: flex-end; }
       .modal { max-width: none; height: 100%; border-radius: 0; border: none; }
+      html[data-nav^="step"]:has(.modal .add-step)::view-transition-group(step-frame) {
+          border: none; border-radius: 0; }
     }
 
     /* The assistant. Ask stays clickable before a model is ready: quiet, not disabled. */
