@@ -729,9 +729,12 @@ pub fn DashboardPage() -> impl IntoView {
     });
     // The chat beside the dashboard: open from `?chat`, from Ask, or from the page's own
     // button; always, while there is nothing else to show. Each dashboard remembers whether its
-    // chat was open, so leaving for another page and coming back, or reloading, keeps it so.
+    // chat was open, so leaving for another page and coming back, or reloading, keeps it so. A
+    // chat open on the page before stays open, about this dashboard.
+    let asking = expect_context::<crate::ask::Asking>();
     let chat_was_open = move |id: &str| {
         query.read_untracked().get("chat").is_some()
+            || asking.is_open()
             || crate::devices::stored(&chat_key(id)).as_deref() == Some("open")
     };
     let chat_open = RwSignal::new(chat_was_open(&id.get_untracked()));
@@ -773,6 +776,21 @@ pub fn DashboardPage() -> impl IntoView {
         !kiosk.get() && owner.get() && !centered.get() && (chat_open.get() || blank.get())
     });
     let chat_shown = Memo::new(move |_| centered.get() || docked.get());
+    // Ask opens that chat for an owner, and the whole home's for anybody else.
+    let ask = asking.page();
+    Effect::new(move |_| {
+        ask.about(Some(crate::ask::Subject::new(
+            scope.get(),
+            "this dashboard",
+        )));
+        ask.own(if !owner.get() {
+            None
+        } else if blank.get() {
+            Some(crate::ask::Own::Always)
+        } else {
+            Some(crate::ask::Own::Beside(chat_open))
+        });
+    });
     // How far the chat travels to its place on the right, for its move to be drawn: from the
     // page's column when the first question was just asked, and otherwise a short way in from
     // the right, as when Ask opens it.
@@ -881,13 +899,6 @@ pub fn DashboardPage() -> impl IntoView {
         }
     };
     let details = RwSignal::new(false);
-    // Whether the page has a button of its own to ask for changes; until it says, it is taken
-    // to have one, so no second button flashes up beside it.
-    let own_button = RwSignal::new(true);
-    Effect::new(move |_| {
-        id.track();
-        own_button.set(true);
-    });
     let copied = RwSignal::new(None::<bool>);
     // The name and glyph, changed by hand in the chat's head.
     let editing = RwSignal::new(false);
@@ -961,18 +972,6 @@ pub fn DashboardPage() -> impl IntoView {
                         </div>
                     })}
                     {move || trouble.get().map(|why| view! { <p class="banner" role="alert">{why}</p> })}
-                    // A page with no button of its own to ask for changes gets this one.
-                    {move || (owner.get() && !docked.get() && !own_button.get()).then(|| view! {
-                        <button
-                            type="button"
-                            class="ask studio-ask"
-                            title="Change this dashboard with the assistant"
-                            on:click=move |_| chat_open.set(true)
-                        >
-                            <crate::assistant::Spark />
-                            "Ask"
-                        </button>
-                    })}
                 }
             })
         }
@@ -1031,7 +1030,7 @@ pub fn DashboardPage() -> impl IntoView {
             Some(Ok(Some(found))) => {
                 let may_ask = owner.get().then_some(on_ask);
                 view! {
-                    <Board entry=found theme=theme.get() on_ask=may_ask own_button=own_button />
+                    <Board entry=found theme=theme.get() on_ask=may_ask />
                 }
                 .into_any()
             }
@@ -1073,7 +1072,10 @@ pub fn DashboardPage() -> impl IntoView {
                 })
         })
     };
-    let close_chat = Callback::new(move |()| chat_open.set(false));
+    let close_chat = Callback::new(move |()| {
+        chat_open.set(false);
+        asking.close();
+    });
     let discard_blank = discard.clone();
     view! {
         <div
@@ -1166,7 +1168,7 @@ pub fn DashboardPage() -> impl IntoView {
                         })}
                         <crate::assistant::Chat
                             scope=scope.get_untracked()
-                            title="Dashboard".to_owned()
+                            title="this dashboard"
                             on_close=close_chat
                             examples=blank.get_untracked().then_some(EXAMPLES)
                         />
@@ -1701,9 +1703,6 @@ fn Board(
     /// What the page's ask button does, for somebody who may change the dashboard: open the
     /// assistant about it. Without it the page is told it can't ask, and hides the button.
     on_ask: Option<Callback<()>>,
-    /// Told whether the page has a button of its own to ask for changes.
-    #[prop(optional)]
-    own_button: Option<RwSignal<bool>>,
 ) -> impl IntoView {
     let live = expect_context::<Live>();
     let motion = expect_context::<Motion>();
@@ -1847,9 +1846,6 @@ fn Board(
         match request.op.as_str() {
             "hello" => {
                 greeted.set(true);
-                if let Some(own) = own_button {
-                    own.set(request.args["button"].as_bool().unwrap_or(false));
-                }
                 // Everything it may read is known to it from `home`; later changes are news.
                 told.set_value(live.home.with_untracked(|home| {
                     home.states
@@ -1953,11 +1949,9 @@ fn Board(
                 };
                 post(&Reply::answer(request.id, result));
             }),
-            // The page put up or took down its own ask button after its greeting.
+            // The page put up or took down its own ask button. Nothing follows from it now that
+            // the shell's own Ask is always there; a page still says so.
             "button" => {
-                if let Some(own) = own_button {
-                    own.set(request.args["button"].as_bool().unwrap_or(false));
-                }
                 post(&Reply::answer(request.id, Ok(serde_json::Value::Null)));
             }
             "ask" => {

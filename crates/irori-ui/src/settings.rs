@@ -213,16 +213,16 @@ pub fn Settings() -> impl IntoView {
             )
         };
 
+    // Ask is about Irori itself here: a conversation of its own, told what these rows hold.
+    let ask = expect_context::<crate::ask::Asking>().page();
+    ask.about(Some(crate::ask::Subject::new(
+        "settings",
+        "Irori's settings",
+    )));
+
     view! {
         // The page's heading is the instance itself: its name and mark, and what it holds.
         <crate::start::Hero>
-            // The same Ask as a device's page has, about Irori itself: a conversation of its
-            // own, told what these rows hold. Before a model is ready it opens the Assistant
-            // row below, which is on this page.
-            <crate::assistant::Ask
-                scope="settings".to_owned()
-                title="Irori's settings".to_owned()
-            />
             // Restarting is running the home: an owner's button.
             {move || owner().then(|| view! {
                 <button

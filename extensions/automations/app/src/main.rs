@@ -90,6 +90,27 @@ pub fn bridge() -> Bridge {
     })
 }
 
+/// Says what is on show, for the shell's Ask to be about it: `{ id, new, name }` for a flow, or
+/// null for nothing of its own.
+pub(crate) fn about(flow: serde_json::Value) {
+    let asks = expect_context::<ShellAsks>();
+    spawn_local(async move {
+        let heard = bridge().call("about", flow).await.is_ok();
+        if asks
+            .0
+            .try_get_untracked()
+            .is_some_and(|was| was != Some(heard))
+        {
+            asks.0.set(Some(heard));
+        }
+    });
+}
+
+/// Whether the shell has an Ask of its own, which it does when it takes what [`about`] says. An
+/// older Irori refuses that, and the editor then draws the button. `None` until it has answered.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ShellAsks(pub RwSignal<Option<bool>>);
+
 /// Where the page is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Route {
@@ -330,6 +351,18 @@ fn App() -> impl IntoView {
         seen: RwSignal::new(BTreeMap::new()),
     };
     provide_context(home);
+    let shell_asks = ShellAsks(RwSignal::new(None));
+    provide_context(shell_asks);
+    // The keys that open the assistant stay in this frame, so the shell is told of them.
+    let asking = window_event_listener(leptos::ev::keydown, move |event| {
+        if irori_ui_kit::keys::asks(&event) && shell_asks.0.get_untracked() == Some(true) {
+            event.prevent_default();
+            spawn_local(async {
+                let _ = bridge().call("assistant", serde_json::Value::Null).await;
+            });
+        }
+    });
+    on_cleanup(move || asking.remove());
     provide_context(windows::Windows::start());
     let trouble = RwSignal::new(None::<String>);
 
@@ -375,7 +408,10 @@ fn App() -> impl IntoView {
             </div></div>
         })}
         {move || match route.get() {
-            Route::List => view! { <list::List /> }.into_any(),
+            Route::List => {
+                about(serde_json::Value::Null);
+                view! { <list::List /> }.into_any()
+            }
             Route::Flow(id) => view! { <editor::Editor id=id is_new=false /> }.into_any(),
             Route::New => view! { <editor::Editor id=String::new() is_new=true /> }.into_any(),
         }}

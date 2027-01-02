@@ -9,6 +9,7 @@
 mod activity;
 mod api;
 mod app_frame;
+mod ask;
 mod assistant;
 mod backups;
 mod behind;
@@ -185,7 +186,7 @@ fn App() -> impl IntoView {
     });
     let assistant = RwSignal::new(None);
     provide_context(Assistant(assistant));
-    provide_context(assistant::Asking(RwSignal::new(None)));
+    provide_context(ask::Asking::new());
     provide_context(assistant::Chats::new());
     provide_context(dashboards::BoardList(RwSignal::new(Vec::new())));
     provide_context(assistant::ModelSide(RwSignal::new(None)));
@@ -362,6 +363,7 @@ fn App() -> impl IntoView {
                         <AppLinks />
                     </nav>
                     <div class="sidebar-bottom">
+                        <ask::AskEntry />
                         <A href="/settings" attr:class="settings-link" attr:title="Settings">
                             // A cog: the thing that isn't a device, but that the home runs on.
                             <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -382,7 +384,7 @@ fn App() -> impl IntoView {
                 </aside>
 
                 <Page live=live />
-                <assistant::Popover />
+                <ask::Popover />
                 // Over everything, the chat window included: it is opened from inside one.
                 {move || model_log.get().then(|| view! {
                     <log_window::LogWindow
@@ -507,7 +509,7 @@ fn Mark() -> impl IntoView {
     move || {
         if ready.get() == Some(true) && !igniting.get() {
             view! {
-                <A href="/assistant" attr:class="mark" attr:title="Ask IroriOS">
+                <A href="/assistant" attr:class="mark" attr:title="Assistant">
                     {inside()}
                     <svg class="mark-spark" viewBox="0 0 24 24" aria-hidden="true">
                         <path d="M12 3l1.9 5.6L19.5 10l-5.6 1.9L12 17.5l-1.9-5.6L4.5 10l5.6-1.4z"

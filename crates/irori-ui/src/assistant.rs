@@ -1,8 +1,6 @@
-//! The assistant: a Settings card, a quiet Ask button, and one chat per view.
-//!
-//! Ask is a real button before a model is ready. It opens Settings at this card. Once a model
-//! is ready it opens a chat window under itself, about the thing the page is showing, and the
-//! sidebar grows an entry for the chat about the whole home.
+//! The assistant: a Settings card, the page for the whole home, and the chat itself, one
+//! conversation for each thing it can be about. The button that opens it on every page is
+//! `ask.rs`.
 
 use std::collections::HashMap;
 
@@ -11,9 +9,6 @@ use leptos::prelude::*;
 
 use crate::terminal::TerminalButton;
 use leptos::task::spawn_local;
-use leptos_router::NavigateOptions;
-use leptos_router::hooks::{use_location, use_navigate};
-use web_sys::wasm_bindgen::JsCast as _;
 
 use crate::Assistant;
 use crate::api::{self, AssistantStatus, Progress, Streamed};
@@ -530,26 +525,10 @@ impl Thread {
     }
 }
 
-/// The chat window an Ask button opened: what it is about, and where the button was.
-#[derive(Debug, Clone, PartialEq)]
-pub struct AskAt {
-    /// `device:<id>` or `automation:<id>`.
-    pub scope: String,
-    pub title: String,
-    /// From the top of the window to the top of the chat.
-    top: f64,
-    /// From the right of the window to the right of the chat.
-    right: f64,
-}
-
 /// Whether the local model's log window is open. Kept by the shell, so a chat and the
 /// Settings card open the same one and it is drawn over both.
 #[derive(Debug, Clone, Copy)]
 pub struct ModelLog(pub RwSignal<bool>);
-
-/// Which chat window is open, if one is. One at a time, shared by every Ask on the page.
-#[derive(Debug, Clone, Copy)]
-pub struct Asking(pub RwSignal<Option<AskAt>>);
 
 /// A paperclip: a file to go with the question.
 const CLIP: &str = r#"<path d="M20 11.5l-8 8a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7L9.8 17a1.7 1.7 0 0 1-2.4-2.4L15 7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#;
@@ -581,129 +560,6 @@ async fn read_file(file: web_sys::File) -> Result<api::Attachment, String> {
     })
 }
 
-/// How wide the chat window is drawn, in pixels: `.ask-pop`'s 26rem.
-const POP_WIDTH: f64 = 416.0;
-
-/// What an Ask button does: Settings while no model is ready, and otherwise a chat window
-/// under the button, whose bottom edge is `bottom` and right edge `right`. Asking the same
-/// thing again closes it.
-pub fn ask(
-    assistant: Assistant,
-    asking: Asking,
-    navigate: &impl Fn(&str, NavigateOptions),
-    scope: Option<String>,
-    title: String,
-    bottom: f64,
-    right: f64,
-) {
-    let ready = assistant
-        .0
-        .get_untracked()
-        .is_some_and(|status| status.ready);
-    let Some(scope) = scope.filter(|_| ready) else {
-        navigate("/settings#assistant", Default::default());
-        return;
-    };
-    if asking
-        .0
-        .with_untracked(|at| at.as_ref().is_some_and(|at| at.scope == scope))
-    {
-        asking.0.set(None);
-        return;
-    }
-    let side = |read: Result<web_sys::wasm_bindgen::JsValue, _>, fallback: f64| {
-        read.ok()
-            .and_then(|value| value.as_f64())
-            .unwrap_or(fallback)
-    };
-    let width = side(window().inner_width(), 1024.0);
-    let height = side(window().inner_height(), 768.0);
-    asking.0.set(Some(AskAt {
-        scope,
-        title,
-        // Under the button, but never so low that the chat has no room to be a chat.
-        top: (bottom + 8.0).min(height - 360.0).max(8.0),
-        // Its right edge under the button's, unless the button is so far left that the chat
-        // would hang off that side of the window: then as far left as it fits.
-        right: (width - right)
-            .min(width - POP_WIDTH.min(width - 24.0) - 12.0)
-            .max(12.0),
-    }));
-}
-
-/// Opens the chat about `scope` under itself when a model is ready, and Settings otherwise.
-///
-/// Where no model is ready it is only for an owner, who is led to set one up: anybody else
-/// would be sent to a page they can't use. A person with only some rooms is answered from
-/// those rooms (`docs/specs/access.md` §2).
-#[component]
-pub fn Ask(
-    scope: String,
-    title: String,
-    /// The button's words, where "Ask" alone would not say what it starts.
-    #[prop(optional, into)]
-    label: Option<String>,
-) -> impl IntoView {
-    let crate::Session(session) = expect_context::<crate::Session>();
-    let assistant = expect_context::<Assistant>();
-    let owner = move || session.with(|s| s.as_ref().is_none_or(|s| s.owner));
-    let ready = move || assistant.0.get().is_some_and(|status| status.ready);
-    move || {
-        (ready() || owner()).then(|| {
-            view! { <AskButton scope=scope.clone() title=title.clone() label=label.clone() /> }
-        })
-    }
-}
-
-#[component]
-fn AskButton(scope: String, title: String, label: Option<String>) -> impl IntoView {
-    let label = label.unwrap_or_else(|| "Ask".to_owned());
-    let hint = label.clone();
-    let assistant = expect_context::<Assistant>();
-    let asking = expect_context::<Asking>();
-    let navigate = use_navigate();
-    let quiet = move || !assistant.0.get().is_some_and(|status| status.ready);
-    let open = {
-        let scope = scope.clone();
-        move || {
-            asking
-                .0
-                .with(|at| at.as_ref().is_some_and(|at| at.scope == scope))
-        }
-    };
-    view! {
-        <button
-            type="button"
-            class="ask"
-            class:ask-quiet=quiet
-            class:on=open.clone()
-            aria-expanded=move || open().to_string()
-            title=hint
-            on:click=move |event: ev::MouseEvent| {
-                let Some(button) = event
-                    .current_target()
-                    .and_then(|target| target.dyn_into::<web_sys::Element>().ok())
-                else {
-                    return;
-                };
-                let rect = button.get_bounding_client_rect();
-                ask(
-                    assistant,
-                    asking,
-                    &navigate,
-                    Some(scope.clone()),
-                    title.clone(),
-                    rect.bottom(),
-                    rect.right(),
-                );
-            }
-        >
-            <Spark />
-            {label}
-        </button>
-    }
-}
-
 #[component]
 pub fn Spark() -> impl IntoView {
     view! {
@@ -714,49 +570,14 @@ pub fn Spark() -> impl IntoView {
     }
 }
 
-/// The chat window an Ask opened. It sits in the shell, over the page, so the same window
-/// serves a button on a page and one inside an extension's frame.
-#[component]
-pub fn Popover() -> impl IntoView {
-    let asking = expect_context::<Asking>();
-    let location = use_location();
-    // Going to another page leaves the thing the chat was about.
-    Effect::new(move |before: Option<String>| {
-        let path = location.pathname.get();
-        if before.is_some_and(|before| before != path) {
-            asking.0.set(None);
-        }
-        path
-    });
-    move || {
-        asking.0.get().map(|at| {
-            let close = Callback::new(move |_: ()| asking.0.set(None));
-            let label = format!("Ask about {}", at.title);
-            view! {
-                <div
-                    class="ask-pop"
-                    role="dialog"
-                    aria-label=label
-                    style=format!("--top: {}px; --right: {}px", at.top, at.right)
-                    on:keydown=move |event: ev::KeyboardEvent| {
-                        if event.key() == "Escape" {
-                            asking.0.set(None);
-                        }
-                    }
-                >
-                    <Chat scope=at.scope title=at.title on_close=close />
-                </div>
-            }
-        })
-    }
-}
-
 /// `/assistant`: the chat about the whole home.
 #[component]
 pub fn Page() -> impl IntoView {
     let assistant = expect_context::<Assistant>();
     let crate::Session(session) = expect_context::<crate::Session>();
     let owner = move || session.with(|s| s.as_ref().is_none_or(|s| s.owner));
+    let ask = expect_context::<crate::ask::Asking>().page();
+    ask.own(Some(crate::ask::Own::Always));
     view! {
         <div class="page-head">
             <h1>"Assistant"</h1>
@@ -776,7 +597,7 @@ pub fn Page() -> impl IntoView {
             })
         }}
         <div class="chat-page">
-            <Chat scope="general".to_owned() title="Your home".to_owned() />
+            <Chat scope="general".to_owned() title="your home" />
         </div>
     }
 }
@@ -826,7 +647,9 @@ impl Phase {
 #[component]
 pub fn Chat(
     scope: String,
-    title: String,
+    /// What it is about, as it follows "Ask about". Followed, since a thing can be renamed.
+    #[prop(into)]
+    title: Signal<String>,
     #[prop(optional)] on_close: Option<Callback<()>>,
     /// Questions to start from, offered while nothing has been asked: pressing one asks it.
     #[prop(default = None)]
@@ -931,7 +754,6 @@ pub fn Chat(
     };
 
     let empty = move || messages.with(Vec::is_empty) && !asking.get();
-    let about = title.clone();
     // The conversations that can change a copy the person has open: the plan, a helper, a flow.
     let on_plan = scope.with_value(|scope| scope.starts_with("floorplan:"));
     // The helper builder's conversation, which fills the form in beside it.
@@ -1029,7 +851,7 @@ pub fn Chat(
             })}
             <header class="chat-head">
                 <Spark />
-                <span class="chat-title">{title}</span>
+                <span class="chat-title">"Ask about " {title}</span>
                 {move || used.get().map(|used| {
                     let (words, part) = context_words(used);
                     view! {
@@ -1080,7 +902,7 @@ pub fn Chat(
                 {move || empty().then(|| if on_plan {
                     view! {
                         <p class="chat-empty">
-                            "Ask about " {about.clone()} ": its rooms, their contents and the \
+                            "Ask about " {title} ": its rooms, their contents and the \
                              automations that use them. "
                             "It can also draw walls, doors, windows and rooms, from a \
                              description or from an attached image or PDF of a plan. Each \
@@ -1155,7 +977,7 @@ pub fn Chat(
                 } else {
                     view! {
                         <p class="chat-empty">
-                            "Ask about " {about.clone()} ". Answers use the current state of the \
+                            "Ask about " {title} ". Answers use the current state of the \
                              home. Nothing is changed."
                         </p>
                     }.into_any()

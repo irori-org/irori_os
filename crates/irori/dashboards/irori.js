@@ -70,7 +70,8 @@ function since(value) {
 export const irori = {
   /** Greets the shell once and applies the dashboard's theme. Every other call waits for it. */
   ready() {
-    // Whether the page has a button of its own to ask for changes: if not, the shell shows one.
+    // Whether the page has a button of its own to ask for changes. An older shell shows one
+    // when not; this one has its own Ask on every page.
     greeting ??= ask("hello", { button: !!document.querySelector("body [data-irori-ask]") }).then((hello) => {
       applyTheme(hello.theme);
       return hello;

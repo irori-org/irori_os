@@ -301,6 +301,22 @@ pub fn Editor(id: String, is_new: bool) -> impl IntoView {
     // over, and drop a drag halfway through.
     let loaded = Memo::new(move |_| ed.draft.with(Option::is_some));
 
+    // What the shell's Ask is about: this flow once it is here, by the name it has now.
+    let shown = Memo::new(move |_| {
+        ed.draft.with(|draft| {
+            draft
+                .as_ref()
+                .map(|flow| (flow.id.to_string(), ed.is_new.get(), flow.name.to_string()))
+        })
+    });
+    Effect::new(move |_| {
+        crate::about(shown.get().map_or(
+            serde_json::Value::Null,
+            |(id, new, name)| serde_json::json!({ "id": id, "new": new, "name": name }),
+        ));
+    });
+    let shell_asks = expect_context::<crate::ShellAsks>();
+
     let status = move || {
         let errors = ed
             .problems
@@ -370,7 +386,8 @@ pub fn Editor(id: String, is_new: bool) -> impl IntoView {
                     {status}
                     <span class="grow"></span>
                     {move || ed.message.get().map(|m| view! { <span class="muted" style="font-size:.85rem">{m}</span> })}
-                    {move || view! {
+                    // For an Irori from before the shell had an Ask for every page.
+                    {move || (shell_asks.0.get() == Some(false)).then(|| view! {
                         <button class="btn ask" title=move || if ed.is_new.get() { "Ask for an automation" } else { "Ask about this automation" } on:click=move |event| {
                             let id = ed.id();
                             let new = ed.is_new.get_untracked();
@@ -397,7 +414,7 @@ pub fn Editor(id: String, is_new: bool) -> impl IntoView {
                             </svg>
                             "Ask"
                         </button>
-                    }}
+                    })}
                     <inspector::FlowJson class="btn" />
                     <button class="btn" on:click=move |_| { ed.tab.set(Tab::Test); if !right_open.get_untracked() { flip(right_open, RIGHT_KEY); } }>"Test"</button>
                     <button class="btn primary" disabled=move || !ed.dirty() on:click=move |_| save()>
