@@ -1,0 +1,8 @@
+name = "Energy"
+description = "Where the home's electricity comes from and where it goes, and how much solar is used at home."
+icon = "M13 2L4 14h7l-1 8 9-12h-7z"
+bridge = 1
+theme = "auto"
+# It reads the sensors chosen in the extension's settings, and no others.
+entities = []
+control = []

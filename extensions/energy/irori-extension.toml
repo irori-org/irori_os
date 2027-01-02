@@ -1,0 +1,17 @@
+[extension]
+id = "energy"
+name = "Energy"
+version = "0.1.0"
+# 1.11.0 is the first that installs a dashboard from an extension, lets one read its extension's
+# settings, and has totals for several sensors.
+irori = ">=1.11.0"
+description = "A dashboard for solar, battery, grid, car and appliances: power now, totals by day, week, month and year, how much solar was used at home, and what it cost."
+author = "Irori contributors"
+license = "Apache-2.0"
+source = "https://github.com/irori-org/irori_os"
+icon = "icon.svg"
+config_schema = "config.schema.json"
+
+# It has no program: only a page, and settings that Irori checks.
+[[contributes.dashboard]]
+path = "dashboard"

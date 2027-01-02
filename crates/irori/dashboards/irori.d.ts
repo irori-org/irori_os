@@ -16,8 +16,11 @@ export interface Hello {
   bridge: 1;
   dashboard: { id: string; name: string };
   theme: Theme;
-  /** The patterns from dashboard.toml, and whether this person may ask to change it. */
-  can: { entities: string[]; control: string[]; ask: boolean };
+  /**
+   * The patterns from dashboard.toml, and whether this person may ask to change it. `settings`:
+   * whether they may change the settings of the extension it comes with.
+   */
+  can: { entities: string[]; control: string[]; ask: boolean; settings: boolean };
 }
 
 export interface Entity {

@@ -1,0 +1,396 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Settings",
+  "type": "object",
+  "properties": {
+    "grid_import_energy": {
+      "title": "Energy from the grid",
+      "description": "A sensor that counts the energy imported, in Wh, kWh or MWh. The dashboard needs this one. Use one device for the grid, solar and battery if it measures all three. Home use is calculated from them, so values read at different times can show false peaks.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "entity",
+      "x-irori-entity": {
+        "kind": "sensor",
+        "device_class": [
+          "energy"
+        ],
+        "state_class": [
+          "total",
+          "total_increasing"
+        ],
+        "words": [
+          "import",
+          "from the grid",
+          "from grid",
+          "grid consumption",
+          "purchased"
+        ]
+      },
+      "x-irori-dashboard": true,
+      "x-irori-order": 1
+    },
+    "grid_export_energy": {
+      "title": "Energy to the grid",
+      "description": "Needed with solar. Without it, all solar counts as used at home.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "entity",
+      "x-irori-entity": {
+        "kind": "sensor",
+        "device_class": [
+          "energy"
+        ],
+        "state_class": [
+          "total",
+          "total_increasing"
+        ],
+        "words": [
+          "export",
+          "to the grid",
+          "to grid",
+          "sold",
+          "returned"
+        ]
+      },
+      "x-irori-dashboard": true,
+      "x-irori-order": 2
+    },
+    "solar_energy": {
+      "title": "Solar energy",
+      "description": "The energy the solar panels made.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "entity",
+      "x-irori-entity": {
+        "kind": "sensor",
+        "device_class": [
+          "energy"
+        ],
+        "state_class": [
+          "total",
+          "total_increasing"
+        ],
+        "words": [
+          "solar",
+          "pv",
+          "photovoltaic"
+        ]
+      },
+      "x-irori-dashboard": true,
+      "x-irori-order": 3
+    },
+    "battery_charged_energy": {
+      "title": "Energy into the home battery",
+      "description": "Choose both battery sensors, or neither.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "entity",
+      "x-irori-entity": {
+        "kind": "sensor",
+        "device_class": [
+          "energy"
+        ],
+        "state_class": [
+          "total",
+          "total_increasing"
+        ],
+        "words": [
+          "battery charged",
+          "charged",
+          "battery charge"
+        ]
+      },
+      "x-irori-dashboard": true,
+      "x-irori-order": 4
+    },
+    "battery_discharged_energy": {
+      "title": "Energy out of the home battery",
+      "description": "Choose both battery sensors, or neither.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "entity",
+      "x-irori-entity": {
+        "kind": "sensor",
+        "device_class": [
+          "energy"
+        ],
+        "state_class": [
+          "total",
+          "total_increasing"
+        ],
+        "words": [
+          "discharged",
+          "battery discharge"
+        ]
+      },
+      "x-irori-dashboard": true,
+      "x-irori-order": 5
+    },
+    "car_energy": {
+      "title": "Car charging",
+      "description": "The energy used to charge a car at home. Use the charger's meter: a car's own sensor can also count charging in other places.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "entity",
+      "x-irori-entity": {
+        "kind": "sensor",
+        "device_class": [
+          "energy"
+        ],
+        "state_class": [
+          "total",
+          "total_increasing"
+        ],
+        "words": [
+          "charger",
+          "wallbox",
+          "charging"
+        ]
+      },
+      "x-irori-dashboard": true,
+      "x-irori-order": 6
+    },
+    "appliances": {
+      "title": "Appliances",
+      "description": "Energy sensors of appliances and metered plugs, at most 18. Do not choose both a circuit and a plug on that circuit: its energy would be counted twice.",
+      "type": "array",
+      "maxItems": 18,
+      "items": {
+        "type": "string",
+        "format": "entity"
+      },
+      "default": [],
+      "x-irori-entity": {
+        "kind": "sensor",
+        "device_class": [
+          "energy"
+        ],
+        "state_class": [
+          "total",
+          "total_increasing"
+        ]
+      },
+      "x-irori-dashboard": true,
+      "x-irori-order": 7
+    },
+    "currency": {
+      "title": "Currency",
+      "description": "A currency code of three letters, such as JPY, EUR or USD.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[A-Za-z]{3}$",
+      "maxLength": 3,
+      "examples": [
+        "JPY"
+      ],
+      "x-irori-dashboard": true,
+      "x-irori-order": 8
+    },
+    "prices": {
+      "title": "Prices",
+      "description": "Optional. Rows of the same kind and date form one price plan, which applies until the next date. When prices change, add a complete new plan with its date, and keep the old one: the cost of past months then stays correct. A row with hours has priority over a row without hours.",
+      "type": "array",
+      "maxItems": 200,
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Price"
+      },
+      "x-irori-dashboard": true,
+      "x-irori-order": 9
+    },
+    "solar_power": {
+      "title": "Solar power",
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "entity",
+      "x-irori-entity": {
+        "kind": "sensor",
+        "device_class": [
+          "power"
+        ],
+        "words": [
+          "solar",
+          "pv"
+        ]
+      },
+      "x-irori-dashboard": true,
+      "x-irori-order": 10,
+      "x-irori-group": "Power sensors, for \"Now\""
+    },
+    "grid_power": {
+      "title": "Grid power",
+      "description": "Positive while importing from the grid.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "entity",
+      "x-irori-entity": {
+        "kind": "sensor",
+        "device_class": [
+          "power"
+        ],
+        "words": [
+          "grid"
+        ]
+      },
+      "x-irori-dashboard": true,
+      "x-irori-order": 11,
+      "x-irori-group": "Power sensors, for \"Now\""
+    },
+    "grid_power_reversed": {
+      "title": "Reverse grid power",
+      "description": "Turn on if the sensor is positive while exporting.",
+      "type": "boolean",
+      "default": false,
+      "x-irori-dashboard": true,
+      "x-irori-order": 12,
+      "x-irori-group": "Power sensors, for \"Now\""
+    },
+    "battery_power": {
+      "title": "Battery power",
+      "description": "Positive while the battery supplies the home.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "entity",
+      "x-irori-entity": {
+        "kind": "sensor",
+        "device_class": [
+          "power"
+        ],
+        "words": [
+          "battery"
+        ]
+      },
+      "x-irori-dashboard": true,
+      "x-irori-order": 13,
+      "x-irori-group": "Power sensors, for \"Now\""
+    },
+    "battery_power_reversed": {
+      "title": "Reverse battery power",
+      "description": "Turn on if the sensor is positive while charging.",
+      "type": "boolean",
+      "default": false,
+      "x-irori-dashboard": true,
+      "x-irori-order": 14,
+      "x-irori-group": "Power sensors, for \"Now\""
+    },
+    "battery_level": {
+      "title": "Battery level",
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "entity",
+      "x-irori-entity": {
+        "kind": "sensor",
+        "device_class": [
+          "battery"
+        ],
+        "words": [
+          "powerwall",
+          "home battery",
+          "battery"
+        ]
+      },
+      "x-irori-dashboard": true,
+      "x-irori-order": 15,
+      "x-irori-group": "Power sensors, for \"Now\""
+    },
+    "car_power": {
+      "title": "Car charging power",
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "entity",
+      "x-irori-entity": {
+        "kind": "sensor",
+        "device_class": [
+          "power"
+        ],
+        "words": [
+          "charger",
+          "wallbox",
+          "charging"
+        ]
+      },
+      "x-irori-dashboard": true,
+      "x-irori-order": 16,
+      "x-irori-group": "Power sensors, for \"Now\""
+    }
+  },
+  "$defs": {
+    "Price": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "price",
+        "from_date"
+      ],
+      "properties": {
+        "kind": {
+          "title": "Kind",
+          "type": "string",
+          "enum": [
+            "import",
+            "export"
+          ],
+          "x-irori-order": 1
+        },
+        "price": {
+          "title": "Price per kWh",
+          "type": "number",
+          "x-irori-order": 2
+        },
+        "from_date": {
+          "title": "From date",
+          "type": "string",
+          "format": "date",
+          "x-irori-order": 3
+        },
+        "from_hour": {
+          "title": "From hour",
+          "description": "Empty for all day.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 23,
+          "x-irori-order": 4
+        },
+        "to_hour": {
+          "title": "To hour",
+          "description": "Empty for all day.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 24,
+          "x-irori-order": 5
+        }
+      }
+    }
+  }
+}

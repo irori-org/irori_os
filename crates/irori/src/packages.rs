@@ -182,6 +182,7 @@ pub fn official_icon(id: &ExtensionId) -> Option<&'static str> {
         "homeassistant" => include_str!("../../../extensions/protocols/homeassistant/icon.svg"),
         "automations" => include_str!("../../../extensions/automations/icon.svg"),
         "files" => include_str!("../../../extensions/files/icon.svg"),
+        "energy" => include_str!("../../../extensions/energy/icon.svg"),
         _ => return None,
     })
 }
