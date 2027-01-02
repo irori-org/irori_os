@@ -1099,7 +1099,7 @@
         background: var(--ink); color: var(--paper); font: .8rem var(--sans);
         box-shadow: 0 2px 10px rgb(0 0 0 / .25); }
       /* It would cover the button that sends a question. */
-      body:has(.studio.docked) .demo-banner { display: none; }
+      body:has(.studio.docked, .ask-pop) .demo-banner { display: none; }
       /* On a phone it would stay on top of something: it says so, and goes. */
       @media (max-width: 40rem) {
         .demo-banner { animation: demo-banner 0s 6s forwards; }

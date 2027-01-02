@@ -1800,7 +1800,7 @@ pub(crate) fn HelperBuilder(
                     view! {
                         <crate::assistant::Chat
                             scope="helpers".to_owned()
-                            title="Ask the assistant".to_owned()
+                            title="this helper"
                         />
                     }
                     .into_any()

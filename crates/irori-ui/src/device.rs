@@ -85,6 +85,15 @@ pub fn DevicePage() -> impl IntoView {
         )
     });
 
+    let ask = expect_context::<crate::ask::Asking>().page();
+    Effect::new(move |_| {
+        ask.about(shape.with(|shape| {
+            shape.device.as_ref().map(|device| {
+                crate::ask::Subject::new(format!("device:{}", device.id), device.name.to_string())
+            })
+        }));
+    });
+
     move || {
         let shape = shape.get();
         match shape.device.clone() {
@@ -518,12 +527,6 @@ fn page(
                 {may_hand_over.then(|| view! {
                     <crate::handover::HandoverButton device=handed.clone() />
                 })}
-                // Ask is quiet until a model is ready, and still a button: a disabled control
-                // would swallow the click that opens Settings.
-                <crate::assistant::Ask
-                    scope=format!("device:{}", device.id)
-                    title=device.name.to_string()
-                />
                 <button type="button" class="danger-button" on:click=move |_| confirming.set(true)>
                     "Remove"
                 </button>

@@ -164,7 +164,7 @@ same answers.
 
 | `op` | Checked against | Does |
 |---|---|---|
-| `hello` `{ button? }` | — | `{ bridge: 1, dashboard: { id, name }, theme, can: { entities, control, ask } }`. `button` says whether the page has a `data-irori-ask` button of its own; if not, the shell shows one for an owner. `ask` is true when the person looking may change the dashboard: an owner |
+| `hello` `{ button? }` | — | `{ bridge: 1, dashboard: { id, name }, theme, can: { entities, control, ask } }`. `button` says whether the page has a `data-irori-ask` button of its own. Nothing depends on it now: the shell's own Ask is always there. `ask` is true when the person looking may change the dashboard: an owner |
 | `button` `{ button }` | — | The page put up or took down its own `data-irori-ask` button after `hello`; `irori.js` sends it as that happens. `null` |
 | `ask` | `can.ask` | Opens the assistant beside the dashboard, or in kiosk opens the dashboard with the assistant. `null`, or an error |
 | `home` | `entities` + `control` | `{ entities, devices, areas, states }`: only the entities the page may read, the devices they belong to, and the areas those are in |
@@ -215,7 +215,7 @@ cloud, an owner asks the assistant
 to write one: **Create dashboard** starts a new one (`POST /api/dashboards`) and opens its tab,
 with the dashboard's chat and example requests where the assistant's own chat was, so nothing
 moves but what is written in it. After the first request the chat
-moves to the right and the page is built beside it. **Ask**, or the dashboard's own
+moves to the right and the page is built beside it. **Ask** in the sidebar, or the dashboard's own
 `data-irori-ask` button, opens the chat again to change it. Each dashboard has its own chat,
 and remembers in the browser whether it was open. When an answer ends, the page reads the
 dashboard again, so a draft written while the person was on another page is shown on return.

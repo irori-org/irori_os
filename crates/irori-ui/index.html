@@ -286,6 +286,23 @@
     .sidebar .settings-link[aria-current="page"] { color: var(--fg); background: var(--sunk);
                                                    border-left-color: var(--ember); }
     .sidebar .live { padding: .5rem .6rem; }
+    /* Ask (src/ask.rs): one button, here on every page. Edged, since it does something where
+       the links around it go somewhere. Quiet before a model is ready. */
+    .sidebar .ask-entry { display: flex; align-items: center; gap: .7rem; padding: .5rem .6rem;
+                          margin-bottom: .35rem; font: inherit; font-size: .95rem;
+                          line-height: inherit; text-align: left; text-decoration: none;
+                          white-space: nowrap; color: var(--fg); background: transparent;
+                          border: 1px solid var(--line); border-radius: .4rem; cursor: pointer;
+                          transition: color var(--dur-fast), border-color var(--dur-fast); }
+    .ask-entry .spark { width: 1.25rem; height: 1.25rem; flex: none; color: var(--ember);
+                        transition: rotate var(--dur-expressive) var(--ease-spring),
+                                    scale var(--dur-base) var(--ease-spring); }
+    .ask-entry kbd { margin-left: auto; color: var(--muted); font: .7rem var(--mono); }
+    .ask-entry:hover:not(:disabled), .ask-entry.on { color: var(--ember);
+                                                     border-color: var(--ember); }
+    .ask-entry:hover:not(:disabled) .spark { rotate: 90deg; scale: 1.15; }
+    .ask-entry.quiet, .ask-entry.quiet .spark { color: var(--muted); }
+    .ask-entry:disabled { opacity: .5; cursor: default; }
 
     /* A highlight that glides to whatever is chosen in a column, rather than the choice jumping
        (src/glide.rs measures where; each list says how wide and what colour). It lands without
@@ -322,7 +339,8 @@
     .folded .fold svg { transform: rotate(180deg); }
     .folded .sidebar nav a { justify-content: center; padding: .5rem 0; }
     .folded .sidebar-bottom { align-items: stretch; }
-    .folded .sidebar .settings-link { justify-content: center; padding: .5rem 0; }
+    .folded .sidebar .settings-link, .folded .sidebar .ask-entry { justify-content: center;
+                                                                   padding: .5rem 0; }
 
     /* A phone has no room beside the page: the sidebar becomes a bar along the top, and folding
        means nothing there. Nor is there room for every name in a row: the bar is icons, and
@@ -351,7 +369,11 @@
                         gap: .25rem; }
       .sidebar .live { padding: 0 .25rem; }
       .folded .sidebar .label { position: static; width: auto; height: auto; clip: auto; }
+      .sidebar .ask-entry, .folded .sidebar .ask-entry { margin: 0; padding: .4rem .5rem;
+                                                         justify-content: center; }
+      .sidebar .ask-entry kbd { display: none; }
       .sidebar .mark-letters, .folded .sidebar .mark-letters, .sidebar .live .label,
+      .sidebar .ask-entry .label,
       .sidebar nav a:not([aria-current="page"]) .label,
       .sidebar .settings-link:not([aria-current="page"]) .label {
           position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0);
@@ -2263,7 +2285,7 @@
     /* A dashboard full-screen (`/d/<id>?kiosk`): nothing of the shell around it, for a wall
        tablet or a phone's home screen. */
     html.kiosk .shell, html.kiosk .shell.folded { grid-template-columns: 1fr; }
-    html.kiosk .sidebar { display: none; }
+    html.kiosk .sidebar, html.kiosk .ask-pop { display: none; }
     html.kiosk .dashboard-frame, html.kiosk .studio { min-height: 100dvh; }
     /* Above a dashboard: the way back, its name, and the page's own buttons, as on a device's
        page. Nothing of it in full screen. */
@@ -2317,8 +2339,6 @@
     .glyph-choice.on { color: var(--ember); border-color: var(--ember); }
     .name-editor-actions { display: flex; gap: .5rem; }
     .studio-stage { position: relative; }
-    .studio-ask { position: absolute; right: 1rem; bottom: 1rem; z-index: 2;
-      box-shadow: 0 6px 18px rgba(0,0,0,.25); }
     .studio-intro h1 { margin: 0; font-size: 1.35rem; margin-right: auto; }
     .studio-glyph, .dashboard-glyph { display: inline-grid; place-items: center; width: 2rem;
         height: 2rem; border-radius: .5rem; color: var(--ember);
@@ -3743,31 +3763,42 @@
       .modal { max-width: none; height: 100%; border-radius: 0; border: none; }
     }
 
-    /* The assistant. Ask stays clickable before a model is ready: quiet, not disabled. */
-    button.ask { display: inline-flex; align-items: center; gap: .35rem; }
-    button.ask .spark { width: .85rem; height: .85rem; color: var(--ember);
-                        transition: rotate var(--dur-expressive) var(--ease-spring),
-                                    scale var(--dur-base) var(--ease-spring); }
-    button.ask:hover .spark { rotate: 90deg; scale: 1.15; }
-    button.ask.on { border-color: var(--ember); color: var(--ember); }
-    button.ask-quiet, button.ask-quiet .spark { color: var(--muted); }
-    button.ask-quiet { border-color: var(--line); background: transparent; }
-
-    /* The chat window an Ask opens: under its button, growing out of the corner nearest it. */
-    .ask-pop { position: fixed; z-index: 25; top: var(--top); right: var(--right);
-               width: min(26rem, calc(100vw - 1.5rem));
-               height: min(34rem, calc(100vh - var(--top) - .75rem));
-               transform-origin: top right;
+    /* The chat window Ask opens (src/ask.rs): in the same corner on every page, as the button
+       is in the same place, and never so tall that it covers what is along the top of a page,
+       where an editor has its Save. */
+    .ask-pop { position: fixed; z-index: 25; right: .75rem; bottom: .75rem;
+               width: min(26rem, calc(100vw - 1.5rem)); height: min(34rem, calc(100vh - 5.5rem));
+               transform-origin: bottom right;
                animation: ask-open var(--dur-expressive) var(--ease-emphasized) backwards; }
-    @keyframes ask-open { from { opacity: 0; scale: .92; translate: 0 -.5rem; } }
+    @keyframes ask-open { from { opacity: 0; scale: .92; translate: 0 .5rem; } }
     .ask-pop .chat { height: 100%; box-shadow: 0 .75rem 2.5rem rgba(28, 23, 20, .22),
                                                0 .1rem .4rem rgba(28, 23, 20, .12); }
     @media (max-width: 720px) {
-      /* On a phone it is a sheet from the bottom, whichever button asked. */
-      .ask-pop { top: auto; right: 0; bottom: 0; width: 100%; height: min(34rem, 80vh);
+      /* On a phone it is a sheet from the bottom. */
+      .ask-pop { right: 0; bottom: 0; width: 100%; height: min(34rem, 80vh);
                  transform-origin: bottom center; animation-name: ask-sheet; }
       .ask-pop .chat { border-radius: 1rem 1rem 0 0; }
       @keyframes ask-sheet { from { translate: 0 100%; } }
+    }
+    /* An extension's inspector and canvas controls run right to the edges of its frame.
+       Give Ask its own column, letting the editor use its narrow layout. Where two columns
+       won't fit, leave room for the sheet below the editor instead. */
+    .shell:has(> main > .app-frame) { --ask-width: clamp(19rem, 27vw, 26rem); }
+    main:has(> .app-frame):has(+ .ask-pop) { padding-right: var(--ask-width); }
+    main:has(> .app-frame) + .ask-pop { inset: 0 0 auto auto; width: var(--ask-width);
+                                       height: 100dvh; animation: none; }
+    main:has(> .app-frame) + .ask-pop .chat { border-radius: 0; box-shadow: none; }
+    @media (max-width: 60rem) {
+      .shell:has(> main > .app-frame):has(> .ask-pop) { grid-template-rows: 1fr auto; }
+      .shell:has(> main > .app-frame):has(> .ask-pop) .sidebar { grid-row: span 2; }
+      main:has(> .app-frame):has(+ .ask-pop) { padding: 0; }
+      main:has(+ .ask-pop) > .app-frame { min-height: 29rem; }
+      main:has(> .app-frame) + .ask-pop { position: static; width: 100%; min-width: 0;
+                                         height: clamp(12rem, 27dvh, 21rem); }
+    }
+    @media (max-width: 720px) {
+      .shell:has(> main > .app-frame):has(> .ask-pop) { grid-template-rows: auto 1fr auto; }
+      .shell:has(> main > .app-frame):has(> .ask-pop) .sidebar { grid-row: auto; }
     }
     .chat-page { height: min(42rem, calc(100vh - 9rem)); max-width: 44rem; }
     .chat-page .chat { height: 100%; }
@@ -4593,7 +4624,7 @@
     @media (max-width: 720px) {
       button:not(.toggle, .marker, .icon-button, .about, .swatch), summary, select,
       a.quiet-button, a.press, label.press, .add, .danger-button, .sidebar nav a,
-      .sidebar .settings-link, .sidebar a.mark { min-width: 2.75rem; min-height: 2.75rem; }
+      .sidebar .settings-link, .sidebar .ask-entry, .sidebar a.mark { min-width: 2.75rem; min-height: 2.75rem; }
       a.quiet-button, a.add { display: inline-flex; align-items: center; justify-content: center; }
       .sidebar nav a, .sidebar .settings-link, .unroll { justify-content: center; }
       /* What the bar's links grew by, taken from the space around them. */

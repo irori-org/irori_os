@@ -822,7 +822,6 @@ pub fn Floorplan() -> impl IntoView {
     // in the working copy as one step to undo — opening Edit to make one if there wasn't,
     // which is what pressing Edit and asking again would have come to. Either way nothing is
     // written until Save.
-    let assistant = expect_context::<crate::Assistant>();
     // A file let go of anywhere on a page is, to a browser, a file to open in place of the
     // page — and this page invites files, onto its chat, while holding a plan that isn't
     // saved. So a file that misses the chat is dropped on nothing.
@@ -884,20 +883,21 @@ pub fn Floorplan() -> impl IntoView {
             take.run(plan);
         }),
     }));
-    // The chat is about the floor it was opened on, so changing floor closes it: left open it
-    // would go on answering about — and drawing on — the floor that is no longer on show.
-    let asking = expect_context::<crate::assistant::Asking>();
+    // Ask is about the floor on show, by the name the home knows it by. Its own conversation per
+    // floor, so upstairs isn't answered with downstairs, nor drawn on.
+    let ask = expect_context::<crate::ask::Asking>().page();
     Effect::new(move |_| {
-        floor.track();
-        asking.0.update(|at| {
-            if at
-                .as_ref()
-                .is_some_and(|at| at.scope.starts_with("floorplan:"))
-            {
-                *at = None;
-            }
-        });
+        ask.about(floor.get().and_then(|id| {
+            floors.with(|floors| {
+                floors.iter().find(|known| known.id == id).map(|known| {
+                    crate::ask::Subject::new(format!("floorplan:{id}"), known.name.to_string())
+                })
+            })
+        }));
     });
+    // With no model ready, Ask leads to Settings to set one up, and leaving this page drops the
+    // plan being drawn.
+    Effect::new(move |_| ask.stay(editing.get()));
     on_cleanup(move || chats.lay(None));
 
     let cancel = move || {
@@ -2444,26 +2444,6 @@ pub fn Floorplan() -> impl IntoView {
             <div class="plan-head">
                 <h1>"Floorplan"</h1>
                 <div class="plan-actions">
-                    // About the floor on show, by the name the home knows it by. Its own
-                    // conversation per floor, so upstairs isn't answered with downstairs.
-                    {move || {
-                        // With no model ready, Ask leads to Settings to set one up — and
-                        // leaving this page drops the plan being drawn. So while editing it is
-                        // only offered when it will answer.
-                        let ready = assistant.0.get().is_some_and(|status| status.ready);
-                        if editing.get() && !ready {
-                            return None;
-                        }
-                        let id = floor.get()?;
-                        let name = floors
-                            .get()
-                            .into_iter()
-                            .find(|known| known.id == id)
-                            .map(|known| known.name.to_string())?;
-                        Some(view! {
-                            <crate::assistant::Ask scope=format!("floorplan:{id}") title=name />
-                        })
-                    }}
                     // The plan as text, to read and copy at any time and to change while
                     // editing.
                     {move || floor.get().is_some().then(|| view! {

@@ -10,7 +10,7 @@ use irori_ui_kit::message::{Hello, Reply, Request, TOKENS, Theme, VERSION, scope
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use leptos_router::hooks::{use_location, use_navigate, use_params_map};
+use leptos_router::hooks::{use_location, use_params_map};
 use web_sys::wasm_bindgen::JsCast;
 use web_sys::wasm_bindgen::closure::Closure;
 
@@ -41,9 +41,8 @@ fn rest_of(pathname: &str, id: &str) -> String {
 fn Frame(id: String) -> impl IntoView {
     let live = expect_context::<Live>();
     let motion = expect_context::<Motion>();
-    let assistant = expect_context::<crate::Assistant>();
-    let asking = expect_context::<crate::assistant::Asking>();
-    let navigate = use_navigate();
+    let asking = expect_context::<crate::ask::Asking>();
+    let ask = asking.page();
     let location = use_location();
 
     let crate::Apps(theirs) = expect_context::<crate::Apps>();
@@ -164,11 +163,22 @@ fn Frame(id: String) -> impl IntoView {
         }
     });
 
+    // Whether the page says what it shows as that changes (`about` below). An Automations page
+    // from before that says so only as its own Ask button is pressed, so what it said then is
+    // over when it moves.
+    let says = StoredValue::new(false);
+    let went = move || {
+        if !says.get_value() {
+            ask.about(None);
+        }
+    };
+
     // Back and forward inside the page. The router says when a link leads elsewhere in it, but
     // doesn't know where the page moved to by itself (`navigate` below): going back to the
     // address it still holds is no change to it. The browser says that one.
     let moved = move |path: String| {
         if greeted.get_untracked() && path != said_path.get_untracked() {
+            went();
             said_path.set(path.clone());
             post(&Reply::event("path", serde_json::Value::String(path)));
         }
@@ -319,49 +329,28 @@ fn Frame(id: String) -> impl IntoView {
                     let result = api::app_rpc(&id, &method, params).await;
                     post(&Reply::answer(request.id, result));
                 }),
-                // The sandboxed editor can't draw outside its frame, so it says where its
-                // Ask button is and the shell opens the chat under it.
-                "assistant" => {
-                    // Setting the assistant up is the owner's: where there is none to ask, the
-                    // button does nothing for anybody else rather than leading to a page they
-                    // can't use (`docs/specs/access.md` §2).
-                    let ready = assistant
-                        .0
-                        .get_untracked()
-                        .is_some_and(|status| status.ready);
-                    let owner = session.with_untracked(|s| s.as_ref().is_none_or(|s| s.owner));
-                    if !(ready || owner) {
-                        post(&Reply::answer(request.id, Ok(serde_json::Value::Null)));
-                        return;
-                    }
-                    let flow = request.args["id"].as_str().unwrap_or_default().trim();
-                    // A flow that is not saved yet has no id; it is asked about as a new one.
-                    let scope = if request.args["new"].as_bool() == Some(true) {
-                        Some("new-automation".to_owned())
+                // What the page shows, for the shell's Ask to be about, or null for nothing of
+                // its own. Only automations have conversations.
+                "about" => {
+                    let result = if id == "automations" {
+                        says.set_value(true);
+                        ask.about(crate::ask::flow_subject(&request.args));
+                        Ok(serde_json::Value::Null)
                     } else {
-                        (!flow.is_empty()).then(|| format!("automation:{flow}"))
+                        Err("the assistant has no chat about this page".to_owned())
                     };
-                    // The button's edges are measured inside the frame. Where the frame is on
-                    // the page turns them into edges on the page.
-                    let (left, top, right) = frame
-                        .get_untracked()
-                        .map(|frame| {
-                            let rect = frame.get_bounding_client_rect();
-                            (rect.left(), rect.top(), rect.right())
-                        })
-                        .unwrap_or_default();
-                    let edge = |name: &str| request.args["rect"][name].as_f64();
-                    let bottom = top + edge("bottom").unwrap_or(48.0);
-                    let right = edge("right").map_or(right - 16.0, |edge| left + edge);
-                    crate::assistant::ask(
-                        assistant,
-                        asking,
-                        &navigate,
-                        scope,
-                        "this automation".to_owned(),
-                        bottom,
-                        right,
-                    );
+                    post(&Reply::answer(request.id, result));
+                }
+                // Ask, pressed inside the frame: by its keys, which the frame keeps to itself,
+                // or by the button that an Automations page from before `about` still has. That
+                // one says here what it is about.
+                "assistant" => {
+                    let flow = crate::ask::flow_subject(&request.args);
+                    if says.get_value() || flow.is_none() {
+                        crate::ask::press();
+                    } else {
+                        ask.press_about(flow);
+                    }
                     post(&Reply::answer(request.id, Ok(serde_json::Value::Null)));
                 }
                 "navigate" => {
@@ -371,6 +360,7 @@ fn Frame(id: String) -> impl IntoView {
                         .trim_start_matches('/')
                         .to_owned();
                     said_path.set(path.clone());
+                    went();
                     // Straight into history, not through the router: the router would treat it
                     // as a new page and redraw the frame.
                     if let Ok(history) = window().history() {
