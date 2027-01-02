@@ -760,7 +760,8 @@ between, and its devices, with what reaches what. The Devices page's **Network m
 every protocol's maps as one home: each map's `controller` is Irori, so they all meet in the
 middle, and an `access_point` with the same id in two maps (the home's Wi-Fi, for Matter and
 ESPHome; `access_point_id` makes it from the access point's MAC address, or `wifi` when that isn't
-known) is one. Only the home's own devices are drawn: a node whose `device_unique_id` isn't a
+known) is one. A `bluetooth` link to the `controller` goes through a **Bluetooth** node, the radio of
+the machine that runs Irori, which is also one for every map. Only the home's own devices are drawn: a node whose `device_unique_id` isn't a
 device in the home is left out, unless an added device's way to Irori runs through it, and a map
 with none of the home's devices on it isn't drawn at all. Two maps of the same name say whose each
 is ("Matter (Demo)"). A device's messages travel along its path to Irori, at most one spark a
@@ -807,8 +808,11 @@ What draws a map today:
   sensor.
 - **SwitchBot**: Irori, then "SwitchBot cloud" over the internet, then each hub and each device on
   Wi-Fi of its own, and the devices behind a hub hanging off it over Bluetooth. A device heard
-  nearby hangs off Irori over Bluetooth, and one heard through an ESPHome Bluetooth proxy off that
-  proxy (§5.7), each with its signal.
+  nearby hangs off this machine's Bluetooth radio, and one heard through an ESPHome Bluetooth proxy
+  off that proxy (§5.7), each with its signal. One that has only Bluetooth and no hub isn't linked
+  to the cloud while it is heard.
+- **ECHONET Lite**: each device on the home's network, straight from Irori. A device doesn't say
+  whether it is on Wi-Fi or on a cable.
 - **ONVIF Cameras**: each camera, wired straight to Irori or on the home's Wi-Fi. A Reolink says which
   through its own API; another camera through ONVIF's network interfaces when it gives their
   type, and one that doesn't say is drawn on Wi-Fi.

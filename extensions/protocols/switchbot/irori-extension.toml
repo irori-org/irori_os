@@ -1,7 +1,7 @@
 [extension]
 id = "switchbot"
 name = "SwitchBot"
-version = "0.3.0"
+version = "0.3.1"
 irori = ">=1.10.0"
 # 1.10.0 is the first core that reads `webhook` below and passes SwitchBot's events on.
 # 1.9.0 is the first core that passes a protocol's questions to another extension: what the ESPHome

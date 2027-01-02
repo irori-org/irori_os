@@ -2,7 +2,8 @@
 //! SwitchBot's servers over the internet, they reach each hub and each device on Wi-Fi of its
 //! own, and a hub reaches the devices behind it over Bluetooth: a device that depends on a hub
 //! hangs off it, so a hub going offline shows what goes with it. A device heard nearby is also
-//! linked straight to Irori over Bluetooth, with its signal, and one heard through an ESPHome
+//! linked to Irori over Bluetooth, with its signal (the map draws this machine's Bluetooth radio
+//! between them), and one heard through an ESPHome
 //! Bluetooth proxy to that proxy. The proxy is drawn as the way into Bluetooth, on the home's
 //! Wi-Fi, by the same host ESPHome draws the board with, so the map joins the two
 //! (`docs/specs/protocols.md` §5.7).
@@ -16,6 +17,7 @@ use irori_types::{
 
 use crate::ble::Proxy;
 use crate::cloud::Listed;
+use crate::model::Family;
 
 const IRORI: &str = "irori";
 const CLOUD: &str = "cloud";
@@ -39,6 +41,24 @@ fn proxy_node(device: &str) -> String {
         .take(50)
         .collect();
     format!("proxy:{own}")
+}
+
+/// Whether a device has only Bluetooth, so that SwitchBot's servers reach it through a hub or not
+/// at all. Some locks also have Wi-Fi, so a lock isn't one.
+fn only_bluetooth(device_type: &str) -> bool {
+    matches!(
+        Family::of(device_type),
+        Some(
+            Family::Meter { .. }
+                | Family::Contact
+                | Family::Motion
+                | Family::Leak
+                | Family::Bot
+                | Family::Curtain
+                | Family::RollerShade
+                | Family::BlindTilt
+        )
+    )
 }
 
 /// The map. `cloud` is whether there's an account to reach devices through; `proxies` are the
@@ -142,10 +162,12 @@ pub fn draw<'a>(
             ..node(&listed.id, &listed.name, NetworkRole::Device, Some(medium))
         });
         if through_cloud {
-            links.push(match hub {
-                Some(hub) => link(&listed.id, hub, NetworkMedium::Bluetooth),
-                None => link(&listed.id, CLOUD, NetworkMedium::Internet),
-            });
+            match hub {
+                Some(hub) => links.push(link(&listed.id, hub, NetworkMedium::Bluetooth)),
+                // It is read over Bluetooth, and has no Wi-Fi to reach the servers with.
+                None if heard && only_bluetooth(&listed.device_type) => {}
+                None => links.push(link(&listed.id, CLOUD, NetworkMedium::Internet)),
+            }
         }
         let mut linked = false;
         for (via, rssi) in &device.heard {
@@ -161,7 +183,9 @@ pub fn draw<'a>(
                 ..link(&listed.id, &to, NetworkMedium::Bluetooth)
             });
         }
-        if !linked && !through_cloud {
+        // Also when it was heard only through a proxy that is gone: a device on the map has a way
+        // to Irori.
+        if !linked && !links.iter().any(|link| link.from == listed.id) {
             links.push(link(&listed.id, IRORI, NetworkMedium::Bluetooth));
         }
     }
@@ -246,6 +270,40 @@ mod tests {
         assert_eq!((link.from.as_str(), link.to.as_str()), ("METER1", "irori"));
         assert_eq!(link.reading.as_deref(), Some("-61 dBm"));
         assert!(link.quality.is_some());
+    }
+
+    #[test]
+    fn a_sensor_heard_nearby_with_no_hub_is_not_linked_to_the_cloud() {
+        let meter = Listed {
+            device_type: "MeterPro".to_owned(),
+            ..listed("METER1", None)
+        };
+        let plug = Listed {
+            device_type: "Plug Mini (JP)".to_owned(),
+            ..listed("PLUG1", None)
+        };
+        let near = |listed| Drawn {
+            heard: vec![(None, Some(-61))],
+            ..through_cloud(listed)
+        };
+        let map = draw([near(&meter), near(&plug)], true, &[]);
+        map.validate().expect("a map the core accepts");
+        let ways = |id: &str| -> Vec<&str> {
+            map.links
+                .iter()
+                .filter(|l| l.from == id)
+                .map(|l| l.to.as_str())
+                .collect()
+        };
+        assert_eq!(ways("METER1"), ["irori"]);
+        assert_eq!(ways("PLUG1"), ["cloud", "irori"], "a plug has Wi-Fi");
+        let map = draw([through_cloud(&meter)], true, &[]);
+        assert!(
+            map.links
+                .iter()
+                .any(|l| l.from == "METER1" && l.to == "cloud"),
+            "not heard, so the cloud is how it is read"
+        );
     }
 
     #[test]

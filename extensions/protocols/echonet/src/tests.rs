@@ -27,6 +27,8 @@ struct Log {
     availability: Vec<(String, Availability)>,
     devices: Vec<DeviceDescription>,
     entities: Vec<EntityDescription>,
+    /// The network map, as last drawn.
+    networks: Vec<irori_types::Network>,
 }
 
 struct World {
@@ -113,8 +115,10 @@ async fn world_kept(
                 | host::Op::SetActionOpen(_, _)
                 | host::Op::Ask(..)
                 | host::Op::Place(..)
-                | host::Op::SetAvailableActions(_)
-                | host::Op::SetNetworks(_) => {}
+                | host::Op::SetAvailableActions(_) => {}
+                host::Op::SetNetworks(networks) => {
+                    recorded.lock().expect("log").networks = networks;
+                }
                 host::Op::Load(key, reply) => {
                     let _ = reply.send(Ok(kept.lock().expect("kept").get(&key).cloned()));
                 }
@@ -290,6 +294,20 @@ async fn the_home_is_found_and_read_without_an_account() {
     ];
     let states = world.states(&want).await;
     assert_eq!(mode(&states[&want[0]]), Some("auto"));
+    // Each of them is on the network map, straight from Irori.
+    world
+        .until("three devices on the map", |log| {
+            log.networks.first().is_some_and(|map| {
+                map.validate().is_ok()
+                    && map.links.len() == 3
+                    && log.devices.iter().all(|device| {
+                        map.nodes
+                            .iter()
+                            .any(|n| n.device_unique_id.as_ref() == Some(&device.unique_id))
+                    })
+            })
+        })
+        .await;
     let Some(State::WaterHeater(tank)) = &states[&want[0]] else {
         panic!("a heater");
     };

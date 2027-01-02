@@ -1,7 +1,7 @@
 [extension]
 id = "echonet"
 name = "ECHONET Lite"
-version = "0.1.2"
+version = "0.1.3"
 # 1.9.0 lets a water heater name its own modes (entity format 29): an ECHONET Lite heater is set
 # to `auto`, `manual_heating` or `manual_no_heating`, none of which an older core accepts.
 # 1.10.0 is the first that reads `author`, `license` and `source`.

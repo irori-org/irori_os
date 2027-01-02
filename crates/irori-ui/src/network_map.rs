@@ -31,6 +31,8 @@ use crate::api::{self, DrawnNetwork, Home};
 const REFRESH: Duration = Duration::from_secs(5);
 /// Irori's id on the joined map.
 pub const HUB: &str = "irori";
+/// The joined map's id for the Bluetooth radio of the machine Irori runs on.
+const RADIO: &str = "bluetooth";
 /// How many messages the panel lists.
 const LOGGED: usize = 5;
 
@@ -377,6 +379,26 @@ pub fn join(drawn: &[DrawnNetwork], home: &Home) -> Joined {
             if from == to {
                 continue;
             }
+            // What Irori hears itself over Bluetooth, it hears through the radio of its machine.
+            // That radio is one node whichever extensions listen through it, as a Zigbee
+            // coordinator is, so the map shows which devices depend on it.
+            let radio = RADIO.to_owned();
+            let (from, to) = if link.medium != Some(NetworkMedium::Bluetooth) {
+                (from, to)
+            } else if to == HUB {
+                (from, &radio)
+            } else if from == HUB {
+                (to, &radio)
+            } else {
+                (from, to)
+            };
+            if *to == radio {
+                let far = at.get(from).map(|&place| &joined.nodes[place]);
+                if far.is_none_or(|node| node.device.is_none()) {
+                    continue;
+                }
+                through_radio(&mut joined.nodes, &mut at, &mut links, index);
+            }
             let key = if from < to {
                 (from.clone(), to.clone())
             } else {
@@ -472,6 +494,46 @@ pub fn join(drawn: &[DrawnNetwork], home: &Home) -> Joined {
         }
     }
     joined
+}
+
+/// Puts the Bluetooth radio of Irori's machine on the map, next to Irori, for network `index`.
+fn through_radio(
+    nodes: &mut Vec<Node>,
+    at: &mut BTreeMap<String, usize>,
+    links: &mut BTreeMap<(String, String), Link>,
+    index: usize,
+) {
+    if let Some(&place) = at.get(RADIO) {
+        if !nodes[place].nets.contains(&index) {
+            nodes[place].nets.push(index);
+        }
+        return;
+    }
+    at.insert(RADIO.to_owned(), nodes.len());
+    nodes.push(Node {
+        id: RADIO.to_owned(),
+        name: "Bluetooth".to_owned(),
+        kind: Kind::Coord,
+        role: NetworkRole::Coordinator,
+        medium: Some(NetworkMedium::Bluetooth),
+        net: index,
+        nets: vec![index],
+        parent: None,
+        device: None,
+        detail: Some("The Bluetooth radio of the machine that runs Irori".to_owned()),
+    });
+    links.insert(
+        (RADIO.to_owned(), HUB.to_owned()),
+        Link {
+            a: HUB.to_owned(),
+            b: RADIO.to_owned(),
+            net: index,
+            quality: None,
+            wired: true,
+            reading: None,
+            detail: None,
+        },
+    );
 }
 
 /// What the home says about a device on the map, now.
@@ -650,6 +712,7 @@ fn kind_words(joined: &Joined, node: &Node) -> String {
         .join(" and ");
     match node.role {
         NetworkRole::Controller => "IroriOS hub".to_owned(),
+        NetworkRole::Coordinator if node.id == RADIO => format!("Bluetooth radio · {nets}"),
         NetworkRole::Coordinator => format!("{} coordinator", net(node.net)),
         NetworkRole::BorderRouter => format!("Thread border router · {}", net(node.net)),
         NetworkRole::AccessPoint => format!("Wi-Fi access point · {nets}"),
@@ -1879,6 +1942,60 @@ mod tests {
             .find(|n| n.device.is_some())
             .expect("drawn");
         assert!(kind_words(&joined, meter).ends_with("· Bluetooth"));
+    }
+
+    /// SwitchBot and EcoFlow both listen through the one Bluetooth radio. A device that only a
+    /// stranger's advert gave away doesn't put the radio on the map.
+    #[test]
+    fn devices_irori_hears_over_bluetooth_hang_off_one_radio() {
+        let over_bluetooth = |id: &str| NetworkLink {
+            medium: Some(NetworkMedium::Bluetooth),
+            reading: Some("-61 dBm".to_owned()),
+            ..link(id, "irori", Some(LinkQuality::Good))
+        };
+        let map = |extension: &str, id: &str| {
+            drawn(
+                extension,
+                extension,
+                vec![
+                    node("irori", NetworkRole::Controller),
+                    mine(id, NetworkRole::Device),
+                ],
+                vec![over_bluetooth(id)],
+            )
+        };
+        let maps = [map("switchbot", "meter"), map("ecoflow", "station")];
+        let home = Home {
+            devices: vec![
+                thing_of("switchbot", "meter"),
+                thing_of("ecoflow", "station"),
+            ],
+            ..Home::default()
+        };
+        let joined = join(&maps, &home);
+        for id in ["switchbot#0:meter", "ecoflow#0:station"] {
+            assert_eq!(joined.route(id), vec![id, RADIO, HUB]);
+            let signal = joined.uplink(id).and_then(|link| link.reading.as_deref());
+            assert_eq!(signal, Some("-61 dBm"), "the signal stays on its link");
+        }
+        let radio = joined.node(RADIO).expect("the radio");
+        assert_eq!(
+            kind_words(&joined, radio),
+            "Bluetooth radio · switchbot and ecoflow"
+        );
+        assert_eq!(joined.links.len(), 3);
+
+        let mut stranger = map("switchbot", "meter");
+        stranger.network.nodes[1].device_unique_id = None;
+        stranger
+            .network
+            .nodes
+            .push(mine("hub", NetworkRole::Device));
+        let home = Home {
+            devices: vec![thing_of("switchbot", "hub")],
+            ..Home::default()
+        };
+        assert!(join(&[stranger], &home).node(RADIO).is_none());
     }
 
     #[test]

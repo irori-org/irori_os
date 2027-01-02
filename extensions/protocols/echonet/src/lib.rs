@@ -16,6 +16,7 @@
 mod classes;
 mod frame;
 mod map;
+mod network;
 mod node;
 pub mod settings;
 
@@ -529,6 +530,12 @@ async fn apply(ctx: &ProtocolContext, nodes: &mut Nodes, event: Event) {
     match event {
         Event::Ready { addr, setup } => {
             ready(ctx, nodes, addr, setup).await;
+            let devices = nodes
+                .by_addr
+                .values()
+                .filter_map(|entry| entry.described.as_ref())
+                .flat_map(|described| &described.devices);
+            ctx.set_network(network::draw(devices)).await;
             remember(ctx, nodes, addr).await;
         }
         Event::Read {
