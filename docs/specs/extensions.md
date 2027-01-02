@@ -19,6 +19,9 @@ that says:
   later (D22);
 - **what it may access:** the local network, internet hosts, serial ports, files, a shell (D23).
 
+An extension from another author lives in its own repository. `templates/extension` is a complete
+one to copy: its README lists what to change, and how to release it.
+
 Official first-party extensions live in this repo under `extensions/` and are **not** linked
 into the `irori` binary. Each is a folder with a program in it. Tests may still start the same
 crate in-process through the `Protocol` trait. From the UI they look the same.
