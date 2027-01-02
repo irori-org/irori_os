@@ -24,8 +24,9 @@ pub struct Official {
     pub id: String,
     pub version: String,
     pub source: String,
+    /// Absent for an extension with no program, such as one that only brings a dashboard.
     #[serde(rename = "crate")]
-    crate_name: String,
+    crate_name: Option<String>,
     pub bin: String,
 }
 
@@ -101,7 +102,9 @@ fn package(
     if !manifest.is_file() {
         bail!("this checkout has no extension at {}", source.display());
     }
-    build(cargo, tool, target, root, &item.crate_name, &item.bin)?;
+    if let Some(crate_name) = &item.crate_name {
+        build(cargo, tool, target, root, crate_name, &item.bin)?;
+    }
 
     // Where cargo itself puts it; a relative path is from `root`, where cargo runs.
     let binary = root
@@ -109,14 +112,13 @@ fn package(
         .join(target)
         .join("release")
         .join(&item.bin);
-    if !binary.is_file() {
+    if item.crate_name.is_some() && !binary.is_file() {
         bail!("built binary missing at {}", binary.display());
     }
 
     let stage = out.join(format!("{}-{}", item.bin, target));
     let _ = fs::remove_dir_all(&stage);
-    fs::create_dir_all(stage.join("bin"))
-        .with_context(|| format!("can't create {}", stage.display()))?;
+    fs::create_dir_all(&stage).with_context(|| format!("can't create {}", stage.display()))?;
     fs::copy(&manifest, stage.join("irori-extension.toml"))?;
     let declared = declared_files(&manifest)?;
     for path in &declared {
@@ -156,9 +158,18 @@ fn package(
         }
         copy_dir(&files, &stage.join(page.as_str()))?;
     }
-    let exe = stage.join("bin").join(&item.bin);
-    fs::copy(&binary, &exe)?;
-    fs::set_permissions(&exe, PermissionsExt::from_mode(0o755))?;
+    if let Some(dashboard) = dashboard_dir(&manifest)? {
+        let files = source.join(dashboard.as_str());
+        check_dashboard(&files)
+            .with_context(|| format!("{}'s dashboard in {}", item.bin, files.display()))?;
+        copy_dir(&files, &stage.join(dashboard.as_str()))?;
+    }
+    if item.crate_name.is_some() {
+        let exe = stage.join("bin").join(&item.bin);
+        fs::create_dir_all(stage.join("bin"))?;
+        fs::copy(&binary, &exe)?;
+        fs::set_permissions(&exe, PermissionsExt::from_mode(0o755))?;
+    }
 
     let archive = out.join(format!("{}-{}.tar.gz", item.bin, target));
     let status = Command::new("tar")
@@ -223,6 +234,50 @@ pub fn page_dir(manifest: &Path) -> anyhow::Result<Option<PackagePath>> {
         );
     };
     Ok(Some(PackagePath::try_from(dir.to_owned())?))
+}
+
+/// The folder of the dashboard an extension brings (`[[contributes.dashboard]]`).
+pub fn dashboard_dir(manifest: &Path) -> anyhow::Result<Option<PackagePath>> {
+    #[derive(Debug, Deserialize)]
+    struct Declared {
+        #[serde(default)]
+        contributes: Contributes,
+    }
+    #[derive(Debug, Default, Deserialize)]
+    struct Contributes {
+        #[serde(default)]
+        dashboard: Vec<Dashboard>,
+    }
+    #[derive(Debug, Deserialize)]
+    struct Dashboard {
+        path: PackagePath,
+    }
+    let text = fs::read_to_string(manifest)
+        .with_context(|| format!("can't read {}", manifest.display()))?;
+    let declared: Declared = toml::from_str(&text)
+        .with_context(|| format!("{} isn't a valid manifest", manifest.display()))?;
+    Ok(declared
+        .contributes
+        .dashboard
+        .into_iter()
+        .next()
+        .map(|dashboard| dashboard.path))
+}
+
+/// Irori refuses to install a dashboard it can't show. Better said before it is released.
+fn check_dashboard(dir: &Path) -> anyhow::Result<()> {
+    use irori_types::dashboard::{DESCRIPTION, Dashboard, ENTRY};
+    let text = fs::read_to_string(dir.join(DESCRIPTION))
+        .with_context(|| format!("can't read {DESCRIPTION}"))?;
+    let dashboard: Dashboard = toml::from_str(&text).context(DESCRIPTION)?;
+    dashboard.check().map_err(anyhow::Error::msg)?;
+    if !dashboard.people.is_empty() {
+        bail!("{DESCRIPTION} names `people`, which is for the owner of a home to say");
+    }
+    if !dir.join(ENTRY).is_file() {
+        bail!("there is no {ENTRY}");
+    }
+    Ok(())
 }
 
 /// Whether the page in this folder is built by `trunk`. One without a `Trunk.toml` is plain HTML

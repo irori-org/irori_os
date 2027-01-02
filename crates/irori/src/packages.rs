@@ -43,8 +43,11 @@ pub struct Official {
     /// `the_catalog_has_the_version_each_manifest_declares`.
     pub version: Version,
     pub source: String,
-    #[serde(rename = "crate")]
-    pub crate_name: String,
+    /// The crate its program is built from. Absent for one that has no program, such as one that
+    /// only brings a dashboard.
+    #[serde(rename = "crate", default, skip_serializing_if = "Option::is_none")]
+    pub crate_name: Option<String>,
+    /// What its program is called, and what its packages are named after.
     pub bin: String,
     /// Whether installing it means full access to this machine. The Extensions page says so in
     /// those words, and the install route refuses until that is explicitly approved. This has to
@@ -658,22 +661,10 @@ fn build_from_checkout(item: &Official, root: &Path, dest: &Path) -> Result<(), 
             source.display()
         ));
     }
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-    let status = Command::new(&cargo)
-        .args(["build", "-p", &item.crate_name, "--bin", &item.bin])
-        .current_dir(root)
-        .status()
-        .map_err(|e| format!("could not run cargo: {e}"))?;
-    if !status.success() {
-        return Err(format!("cargo build -p {} failed", item.crate_name));
-    }
-    let target_dir = std::env::var("CARGO_TARGET_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| root.join("target"));
-    let binary = target_dir.join("debug").join(&item.bin);
-    if !binary.is_file() {
-        return Err(format!("built binary missing at {}", binary.display()));
-    }
+    let binary = match &item.crate_name {
+        Some(crate_name) => Some(build_program(crate_name, &item.bin, root)?),
+        None => None,
+    };
     // Its page, if it brings one and it isn't built yet. Best effort: without a wasm toolchain
     // the extension still installs, and the shell says the page wasn't built rather than
     // showing an empty frame (`docs/specs/automations.md` §B3).
@@ -695,7 +686,28 @@ fn build_from_checkout(item: &Official, root: &Path, dest: &Path) -> Result<(), 
             }
         }
     }
-    stage_package(&source, &binary, dest, &item.bin)
+    stage_package(&source, binary.as_deref(), dest, &item.bin)
+}
+
+/// Builds an extension's program from the checkout, and says where it is.
+fn build_program(crate_name: &str, bin: &str, root: &Path) -> Result<PathBuf, String> {
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let status = Command::new(&cargo)
+        .args(["build", "-p", crate_name, "--bin", bin])
+        .current_dir(root)
+        .status()
+        .map_err(|e| format!("could not run cargo: {e}"))?;
+    if !status.success() {
+        return Err(format!("cargo build -p {crate_name} failed"));
+    }
+    let target_dir = std::env::var("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| root.join("target"));
+    let binary = target_dir.join("debug").join(bin);
+    if !binary.is_file() {
+        return Err(format!("built binary missing at {}", binary.display()));
+    }
+    Ok(binary)
 }
 
 /// The folder an extension's page lives in, from its manifest's `[[contributes.app]]`.
@@ -709,6 +721,14 @@ fn page_dir(source: &Path) -> Result<Option<irori_types::PackagePath>, String> {
             .rsplit_once('/')
             .and_then(|(dir, _)| irori_types::PackagePath::try_from(dir.to_owned()).ok())
     }))
+}
+
+/// The folder of the dashboard an extension brings (`[[contributes.dashboard]]`).
+fn dashboard_dir(source: &Path) -> Result<Option<irori_types::PackagePath>, String> {
+    let text = fs::read_to_string(source.join("irori-extension.toml"))
+        .map_err(|e| format!("cannot read the manifest in {}: {e}", source.display()))?;
+    let manifest = irori_protocol::parse_manifest(&text)?;
+    Ok(manifest.dashboard().map(|dashboard| dashboard.path.clone()))
 }
 
 /// Where a page's files are, in its folder in the source: `dist/` for one that `trunk` builds,
@@ -755,8 +775,13 @@ fn copy_package(from: &Path, dest: &Path) -> Result<(), String> {
     copy_dir(from, dest)
 }
 
-fn stage_package(source: &Path, binary: &Path, dest: &Path, bin_name: &str) -> Result<(), String> {
-    fs::create_dir_all(dest.join("bin")).map_err(|e| e.to_string())?;
+fn stage_package(
+    source: &Path,
+    binary: Option<&Path>,
+    dest: &Path,
+    bin_name: &str,
+) -> Result<(), String> {
+    fs::create_dir_all(dest).map_err(|e| e.to_string())?;
     fs::copy(
         source.join("irori-extension.toml"),
         dest.join("irori-extension.toml"),
@@ -787,7 +812,17 @@ fn stage_package(source: &Path, binary: &Path, dest: &Path, bin_name: &str) -> R
         }
         fs::copy(&from, &to).map_err(|e| e.to_string())?;
     }
-    fs::copy(binary, dest.join("bin").join(bin_name)).map_err(|e| e.to_string())?;
+    if let Some(binary) = binary {
+        fs::create_dir_all(dest.join("bin")).map_err(|e| e.to_string())?;
+        fs::copy(binary, dest.join("bin").join(bin_name)).map_err(|e| e.to_string())?;
+    }
+    // A dashboard is a folder of plain files, packed as it is.
+    if let Some(dashboard) = dashboard_dir(source)? {
+        let files = source.join(dashboard.as_str());
+        crate::server::dashboards::packaged::check_folder(&files)
+            .map_err(|why| format!("the dashboard in {}: {why}", files.display()))?;
+        copy_dir(&files, &dest.join(dashboard.as_str()))?;
+    }
     // A page's files go where its entry says, `<page>/`.
     if let Some(page) = page_dir(source)? {
         let files = page_files(&source.join(page.as_str()));
@@ -959,6 +994,27 @@ pub(crate) mod tests {
         }
     }
 
+    /// An extension that only brings a dashboard is packed with no program, and only when its
+    /// dashboard can be shown.
+    #[test]
+    fn a_dashboard_is_packed_with_no_program() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let declares = "[[contributes.dashboard]]\npath = \"dashboard\"\n";
+        let described = ("dashboard/dashboard.toml", "name = \"X\"\nbridge = 1\n");
+        let source = checkout(root.path(), declares, &[described]);
+        let dest = root.path().join("dest");
+        let why = stage_package(&source, None, &dest, "irori-ext-x").expect_err("no page");
+        assert!(why.contains("index.html"), "{why}");
+        std::fs::create_dir_all(source.join("dashboard/js")).expect("mkdir");
+        std::fs::write(source.join("dashboard/index.html"), "<!doctype html>").expect("write");
+        std::fs::write(source.join("dashboard/js/app.js"), "1").expect("write");
+        stage_package(&source, None, &dest, "irori-ext-x").expect("stages");
+        for file in ["dashboard.toml", "index.html", "js/app.js"] {
+            assert!(dest.join("dashboard").join(file).is_file(), "{file}");
+        }
+        assert!(!dest.join("bin").exists());
+    }
+
     /// Builds a `.tar.gz` of `tree`, as the release pipeline does.
     fn tarball(tree: &Path, name: &str) -> PathBuf {
         let archive = tree.with_file_name(name);
@@ -1008,7 +1064,7 @@ pub(crate) mod tests {
         std::fs::write(&binary, "not a real elf, just bytes").expect("write binary");
         let dest = root.path().join("dest");
 
-        stage_package(&source, &binary, &dest, "irori-ext-x").expect("stages");
+        stage_package(&source, Some(&binary), &dest, "irori-ext-x").expect("stages");
 
         assert_eq!(
             std::fs::read_to_string(dest.join("config.schema.json")).expect("read"),
@@ -1031,7 +1087,8 @@ pub(crate) mod tests {
         std::fs::write(&binary, "not a real elf, just bytes").expect("write binary");
         let dest = root.path().join("dest");
 
-        let error = stage_package(&source, &binary, &dest, "irori-ext-x").expect_err("refused");
+        let error =
+            stage_package(&source, Some(&binary), &dest, "irori-ext-x").expect_err("refused");
         assert!(error.contains("would replace"), "{error}");
         let manifest =
             std::fs::read_to_string(dest.join("irori-extension.toml")).expect("still there");
@@ -1059,7 +1116,7 @@ pub(crate) mod tests {
         std::fs::write(&binary, "not a real elf, just bytes").expect("write binary");
         let dest = root.path().join("dest");
 
-        stage_package(&source, &binary, &dest, "irori-ext-x").expect("stages");
+        stage_package(&source, Some(&binary), &dest, "irori-ext-x").expect("stages");
 
         assert_eq!(
             std::fs::read_to_string(dest.join("schemas/settings.json")).expect("read"),
@@ -1081,8 +1138,13 @@ pub(crate) mod tests {
         let binary = root.path().join("built-binary");
         std::fs::write(&binary, "not a real elf, just bytes").expect("write binary");
 
-        let refused = stage_package(&source, &binary, &root.path().join("dest"), "irori-ext-x")
-            .expect_err("no such file");
+        let refused = stage_package(
+            &source,
+            Some(&binary),
+            &root.path().join("dest"),
+            "irori-ext-x",
+        )
+        .expect_err("no such file");
         assert!(refused.contains("config.schema.json"), "{refused}");
     }
 
@@ -1094,7 +1156,7 @@ pub(crate) mod tests {
         std::fs::write(&binary, "not a real elf, just bytes").expect("write binary");
         let dest = root.path().join("dest");
 
-        stage_package(&source, &binary, &dest, "irori-ext-x").expect("stages");
+        stage_package(&source, Some(&binary), &dest, "irori-ext-x").expect("stages");
 
         assert!(!dest.join("config.schema.json").exists());
     }
@@ -1128,7 +1190,7 @@ pub(crate) mod tests {
             description: String::new(),
             version: Version::try_from("9.9.9").expect("a valid version"),
             source: "extensions/demo".to_owned(),
-            crate_name: "irori-protocol-demo".to_owned(),
+            crate_name: Some("irori-protocol-demo".to_owned()),
             bin: "irori-ext-demo".to_owned(),
             full_access: false,
             expose: false,

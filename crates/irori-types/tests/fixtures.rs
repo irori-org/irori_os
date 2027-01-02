@@ -189,7 +189,7 @@ fn manifest_warnings_name_ignored_contributions() -> anyhow::Result<()> {
     assert_eq!(
         manifest.warnings(),
         [
-            "extension `home_overview`: `contributes.dashboard` is not supported by this version of Irori yet; ignoring it",
+            "extension `home_overview`: `contributes.card` is not supported by this version of Irori yet; ignoring it",
             "extension `home_overview`: `contributes.theme` is not a contribution kind this version of Irori knows; ignoring it",
         ]
     );

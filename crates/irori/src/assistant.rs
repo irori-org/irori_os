@@ -3768,11 +3768,19 @@ async fn propose_dashboard(
              the id and `dashboard` as a JSON object only."
         );
     }
-    // A new dashboard must not land on one that is saved: Save would replace it.
+    // A new dashboard must not land on one that is saved: Save would replace it. Nor on an
+    // extension's, which can't be saved over.
     if scope == NEW_DASHBOARD
-        && crate::server::dashboards::one(&env.config.dir().await, &id).is_some()
+        && (crate::server::dashboards::one(&env.config.dir().await, &id).is_some()
+            || crate::server::dashboards::packaged::has(env.core, &id))
     {
         return format!("There is already a dashboard `{id}`. Choose another id for the new one.");
+    }
+    if crate::server::dashboards::packaged::has(env.core, &id) {
+        return format!(
+            "The dashboard `{id}` comes with an extension, so it cannot be changed. Say so, and \
+             that a dashboard of the home's own can be made from the assistant's page."
+        );
     }
     // The dashboard of this chat was deleted while the answer ran: it is not brought back.
     if scope.starts_with("dashboard:") {

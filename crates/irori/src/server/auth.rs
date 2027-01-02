@@ -1402,6 +1402,7 @@ mod tests {
             (Method::PUT, "/api/dashboards/hall", Run),
             (Method::PATCH, "/api/dashboards/hall", Run),
             (Method::DELETE, "/api/dashboards/hall", Run),
+            (Method::PUT, "/api/dashboards/hall/people", Run),
             (Method::POST, "/api/dashboards/hall/versions/2/restore", Run),
             (Method::GET, "/api/health", Nothing),
             (Method::POST, "/api/session", Nothing),

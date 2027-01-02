@@ -8,9 +8,9 @@ irori = ">=0.1.0, <0.2.0"
 iot_class = "local_push"
 entity_kinds = ["light", "switch", "sensor", "binary_sensor"]
 
-[[contributes.dashboard]]
+[[contributes.card]]
 id = "overview"
-entry = "dashboards/overview/index.html"
+entry = "cards/overview/index.html"
 
 [[contributes.theme]]
 id = "ember"

@@ -346,6 +346,7 @@ fn serve(config: PathBuf, flags: Flags) -> anyhow::Result<()> {
                 packages_dir,
             )
             .map_err(anyhow::Error::msg)?;
+            server::dashboards::packaged::check_packages(&host, settings.dir().await);
             // Irori's own device shows its extensions as updates, and installs them through
             // the host.
             let _ = extension_updates::RUNNING.set((core.clone(), host.clone()));
