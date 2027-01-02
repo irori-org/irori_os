@@ -163,6 +163,9 @@ test("an automation runs when a visitor does what it waits for", async () => {
   const { origin, parent_id: parent } = home.states.find(({ entity_id }) => entity_id === LAMP).context;
   assert.deepEqual(origin, { type: "automation", extension: "automations", run_id: last.run_id });
   assert.ok(parent);
+  const lamp = home.entities.find(({ id }) => id === LAMP).device_id;
+  const { changes } = await (await window.fetch(`/api/devices/${lamp}/activity`)).json();
+  assert.deepEqual(changes[0].by, { kind: "flow", name: "Dim the lights for TV", extension: { id: "automations", name: "Automations" } }, "its device's activity names the flow");
 });
 
 test("an automation waits as long as it says", async () => {
@@ -1089,6 +1092,35 @@ test("what a visitor does is added to the day", async () => {
   const after = await day();
   assert.equal(after.length, before.length + 1);
   assert.equal(after.at(-1).state.on, !before.at(-1).state.on);
+});
+
+test("a device's activity is newest first, without readings unless asked, and says what a visitor did", async () => {
+  const { window, tell } = await page();
+  const { devices, entities } = await (await window.fetch("/api/home")).json();
+  const ask = async (id, query = "") => (await window.fetch(`/api/devices/${id}/activity${query}`)).json();
+  let withLines = 0;
+  for (const { id } of devices) {
+    const { changes } = await ask(id);
+    const times = changes.map(({ state }) => Date.parse(state.last_updated));
+    assert.ok(times.every((at, i) => i === 0 || at <= times[i - 1]), id);
+    for (const { state } of changes) {
+      const entity = entities.find((entity) => entity.id === state.entity_id);
+      assert.equal(entity.device_id, id);
+      assert.notEqual(entity.capabilities.value_type, "number");
+    }
+    if (changes.length) withLines += 1;
+  }
+  assert.ok(withLines > 5, `${withLines} devices have activity`);
+
+  const { device_id: lamp } = entities.find((entity) => entity.id === LAMP);
+  await tell(LAMP, "toggle");
+  const [newest] = (await ask(lamp)).changes;
+  assert.equal(newest.state.entity_id, LAMP);
+  assert.equal(newest.by.kind, "person");
+
+  const { device_id: outside } = entities.find((entity) => entity.id === "sensor.outside_temperature");
+  assert.ok((await ask(outside, "?readings=true")).changes.length > (await ask(outside)).changes.length);
+  assert.equal((await window.fetch("/api/devices/nowhere/activity")).status, 404);
 });
 
 test("a setting takes only the choices it has", async () => {

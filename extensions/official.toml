@@ -268,10 +268,20 @@ id = "automations"
 name = "Automations"
 category = "automation"
 description = "Build automations as flows on a canvas, test them before use, and see why a flow did not run."
-version = "0.14.2"
+version = "0.14.3"
 source = "extensions/automations"
 crate = "irori-engine-automations"
 bin = "irori-ext-automations"
+
+[[extension]]
+id = "files"
+name = "Files"
+category = "app"
+description = "Browse, edit, upload and download the files in Irori's config folder, with earlier versions and a bin for deleted files."
+version = "0.1.0"
+source = "extensions/files"
+crate = "irori-engine-files"
+bin = "irori-ext-files"
 
 # Helpers aren't listed here: they're core to Irori (crates/irori-helpers), built in and always
 # running, not an installable package.

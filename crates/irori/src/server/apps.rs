@@ -139,6 +139,54 @@ pub(super) fn change_of(
     }
 }
 
+/// The extension that shows the config folder. Its page's changes are written down like a flow's.
+const FILES: &str = "files";
+
+/// How many characters of a file's path are written down.
+const LONGEST_PATH: usize = 255;
+
+/// As [`change_of`], for the Files extension's page: which file, and what was done to it. Never
+/// what is in it.
+fn file_change(method: &str, params: &serde_json::Value) -> Option<(&'static str, Option<String>)> {
+    let action = match method {
+        "files.save" => "file_saved",
+        "files.upload" => "file_uploaded",
+        "files.rename" => "file_renamed",
+        "files.delete" => "file_deleted",
+        "files.make_folder" => "folder_added",
+        "files.restore" => "file_restored",
+        "files.forget" => "kept_file_removed",
+        _ => return None,
+    };
+    let path = params.get("path").and_then(serde_json::Value::as_str);
+    Some((action, path.and_then(written_path)))
+}
+
+/// A path as the log has it, if it is one.
+fn written_path(path: &str) -> Option<String> {
+    if path.is_empty() || path.chars().any(char::is_control) {
+        return None;
+    }
+    Some(match path.char_indices().rev().nth(LONGEST_PATH - 1) {
+        // Its end says which file it is.
+        Some((at, _)) if at > 0 => format!("…{}", &path[at..]),
+        _ => path.to_owned(),
+    })
+}
+
+/// Where a file is after a rename, so the rows about it before and after can be put together.
+fn renamed_to(method: &str, params: &serde_json::Value) -> Option<String> {
+    if method != "files.rename" {
+        return None;
+    }
+    let to = params.get("to").and_then(serde_json::Value::as_str)?;
+    let from = params.get("path").and_then(serde_json::Value::as_str)?;
+    written_path(&match from.rsplit_once('/') {
+        Some((folder, _)) => format!("{folder}/{to}"),
+        None => to.to_owned(),
+    })
+}
+
 /// A page's question for its engine.
 pub(super) async fn rpc(
     State(state): State<AppState>,
@@ -160,7 +208,14 @@ pub(super) async fn rpc(
             owner: false,
         }
     };
-    let change = change_of(&request.method, &request.params);
+    let change = if id.as_str() == FILES {
+        file_change(&request.method, &request.params)
+    } else {
+        change_of(&request.method, &request.params)
+    };
+    let renamed = (id.as_str() == FILES)
+        .then(|| renamed_to(&request.method, &request.params))
+        .flatten();
     let result = state
         .0
         .core
@@ -174,6 +229,8 @@ pub(super) async fn rpc(
         if let Err(error) = &result {
             trail.outcome(Outcome::Failed);
             trail.detail(error.to_string());
+        } else if let Some(to) = renamed {
+            trail.detail(to);
         }
     }
     match result {
@@ -412,6 +469,68 @@ mod tests {
                 change_of("flows.delete", &serde_json::json!({ "id": not_an_id })),
                 Some(("flow_deleted", None)),
                 "{not_an_id}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_change_to_a_file_is_written_down_by_its_path() {
+        let of = |method: &str, params: serde_json::Value| file_change(method, &params);
+        assert_eq!(
+            of(
+                "files.save",
+                serde_json::json!({ "path": "areas.toml", "text": "not for the log" })
+            ),
+            Some(("file_saved", Some("areas.toml".to_owned())))
+        );
+        assert_eq!(
+            of(
+                "files.restore",
+                serde_json::json!({ "id": "ab", "path": "a/b.txt" })
+            ),
+            Some(("file_restored", Some("a/b.txt".to_owned())))
+        );
+        let long = |folders: usize| "日本語/".repeat(folders) + "a.txt";
+        assert_eq!(
+            of("files.save", serde_json::json!({ "path": long(60) })),
+            Some(("file_saved", Some(long(60))))
+        );
+        let (_, cut) = of("files.save", serde_json::json!({ "path": long(500) })).expect("a line");
+        let cut = cut.expect("the end of the path");
+        assert!(cut.starts_with('…') && cut.ends_with("/日本語/a.txt"));
+        assert_eq!(cut.chars().count(), 256);
+        for not_a_path in [serde_json::json!("a\nb"), "".into(), 7.into()] {
+            assert_eq!(
+                of("files.delete", serde_json::json!({ "path": not_a_path })),
+                Some(("file_deleted", None))
+            );
+        }
+        let to = |path: &str, to: &str| {
+            renamed_to(
+                "files.rename",
+                &serde_json::json!({ "path": path, "to": to }),
+            )
+        };
+        assert_eq!(to("notes/a.txt", "b.txt").as_deref(), Some("notes/b.txt"));
+        assert_eq!(to("a.txt", "b.txt").as_deref(), Some("b.txt"));
+        assert_eq!(to("a.txt", "b\n"), None);
+        assert_eq!(
+            renamed_to(
+                "files.save",
+                &serde_json::json!({ "path": "a.txt", "to": "b.txt" })
+            ),
+            None
+        );
+        for looks in [
+            "files.list",
+            "files.read",
+            "files.download",
+            "files.upload_part",
+        ] {
+            assert_eq!(
+                of(looks, serde_json::json!({ "path": "a" })),
+                None,
+                "{looks}"
             );
         }
     }

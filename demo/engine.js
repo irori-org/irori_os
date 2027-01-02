@@ -303,8 +303,8 @@ const demoEngine = (load, irori) => {
       [id, irori.dayOf(id).filter(({ last_updated }) => Date.parse(last_updated) >= Date.parse(since))])),
     subscribe: () => null,
     get_reach: ({ user }) => irori.reach(user),
-    call_service: ({ entity_id, command, data, run_id, parent_id }) =>
-      irori.call({ entity_id, command, data }, { type: "automation", extension: "automations", run_id }, parent_id),
+    call_service: ({ entity_id, command, data, run_id, run_name, parent_id }) =>
+      irori.call({ entity_id, command, data }, { type: "automation", extension: "automations", run_id }, parent_id, run_name),
     ask_extension: ({ extension, method, params }) => irori.askExtension(extension, method, params),
   };
 

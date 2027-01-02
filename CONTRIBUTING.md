@@ -244,7 +244,7 @@ crates/        irori-types, irori-core, irori-protocol, irori-rules, irori-recor
                irori-flows, irori-ha-discovery, irori-helpers, irori-node-runtime, irori-ui-kit,
                irori (the binary), and irori-ui
                (the Leptos web UI: wasm, built by `cargo xtask ui`, outside the workspace)
-extensions/    first-party extensions: automations, demo, and protocols/{airgradient, bambu,
+extensions/    first-party extensions: automations, files, demo, and protocols/{airgradient, bambu,
                cast, cloudflared, echonet, ecoflow, esphome, eufy, forecast_solar, homeassistant,
                matter, met_no, mqtt, onvif, petkit, switchbot, tesla, tplink, tuya, zigbee}
 templates/     templates/extension: a complete extension for authors elsewhere to copy, outside the

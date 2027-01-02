@@ -203,6 +203,39 @@ fn the_hallway_fixture_has_no_problems_at_all() {
     assert!(problems.is_empty(), "{problems:#?}");
 }
 
+/// A stop on one path ends the run in the same step another path calls: the call still says which
+/// flow it is from.
+#[test]
+fn a_call_names_its_flow_when_the_run_ends_with_it() {
+    let flow: Flow = serde_json::from_value(serde_json::json!({
+        "id": "on_and_stop", "name": "On and stop",
+        "nodes": {
+            "motion": { "type": "trigger", "trigger": { "type": "state", "entity": MOTION, "to": true } },
+            "on": { "type": "call", "service": "light.turn_on", "entity": LIGHT },
+            "stop": { "type": "stop" },
+        },
+        "wires": [["motion", "on"], ["motion", "stop"]],
+    }))
+    .expect("a flow");
+    let mut engine = engine_with(flow);
+    change(&mut engine, flag(MOTION, true, 10));
+    let asked = engine.take_effects();
+    assert!(
+        asked
+            .iter()
+            .any(|effect| matches!(effect, Effect::Finished(_))),
+        "the run ended: {asked:?}"
+    );
+    let names: Vec<&str> = asked
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Call { run_name, .. } => Some(run_name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(names, ["On and stop"]);
+}
+
 #[test]
 fn motion_in_the_dark_turns_the_light_on_until_the_hall_is_clear() {
     let mut engine = engine_with(hallway());

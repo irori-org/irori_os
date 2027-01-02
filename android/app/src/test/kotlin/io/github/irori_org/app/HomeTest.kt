@@ -81,6 +81,14 @@ class HomeTest {
     }
 
     @Test
+    fun `an extension's file keeps its name, without folders`() {
+        fun name(url: String) = DataUrl.parse(url)?.fileName
+        assertEquals("my areas, é.toml", name("data:application/octet-stream;name=my%20areas%2C%20%C3%A9.toml,x"))
+        assertEquals("_.._.zshrc", name("data:application/octet-stream;name=..%2F..%2F.zshrc,x"))
+        assertEquals("irori.txt", name("data:application/octet-stream;name=,x"))
+    }
+
+    @Test
     fun `a fingerprint is written as openssl writes it`() {
         assertEquals(
             "BA:78:16:BF:8F:01:CF:EA:41:41:40:DE:5D:AE:22:23:B0:03:61:A3:96:17:7A:9C:B4:10:FF:61:F2:00:15:AD",

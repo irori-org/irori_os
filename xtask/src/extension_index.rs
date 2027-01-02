@@ -113,12 +113,15 @@ pub fn tag(tag: &str) -> anyhow::Result<()> {
     if withdrawn(&root)?.contains(&(id.clone(), version.clone())) {
         bail!("tag `{tag}`: {id} {version} is in extensions/withdrawn.toml; raise its version");
     }
-    let page = package::page_dir(&root.join(&item.source).join("irori-extension.toml"))?;
+    let source = root.join(&item.source);
+    let page = package::page_dir(&source.join("irori-extension.toml"))?;
     println!("id={id}");
     println!("name={}", manifest.extension.name);
     println!("version={version}");
     println!("prerelease={}", version.pre_release().is_some());
-    println!("has_page={}", page.is_some());
+    // Whether there is a page to build first. A plain one is packed as it is.
+    let built = page.is_some_and(|page| package::needs_build(&source.join(page.as_str())));
+    println!("has_page={built}");
     Ok(())
 }
 

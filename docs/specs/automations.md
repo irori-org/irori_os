@@ -144,7 +144,7 @@ instead:
 | `subscribe { id, states: bool, registry: bool }` | `events:read` | `null`. Afterwards the core pushes the events asked for |
 | `get_reach { id, user }` | — (needs `users = true`, §B1) | Where a person stands now: `{ here: bool, name, owner: bool, entities?: [EntityId] }`. `here: false` is a person who was removed. `entities` is what they can see; left out, the whole home. Answered only to an extension that limits what people can do (`docs/specs/access.md` §4.1), and an error to any other |
 | `note { action, target, detail }` | — (needs `users = true`) | No answer. Asks the core to write a line in the activity log as Irori itself: `flow_turned_off` (a flow was running and the home changed under it; `detail` says why) or `flow_handed_over` (its owner was removed). Any other `action` is dropped |
-| `call_service { id, entity_id, command, data?, run_id, parent_id? }` | `services:call` | `null`, or an error |
+| `call_service { id, entity_id, command, data?, run_id, run_name?, parent_id? }` | `services:call` | `null`, or an error |
 | `ask_extension { id, extension, method, params? }` | — (the one asked names this extension in `answers`) | What that extension answers, or an error. Asks another extension about what it bridges: the Automations extension asks the Home Assistant extension for Home Assistant's automations ([protocols.md](protocols.md) §5.5). Sent only when the home has that extension. A core older than 1.9.0 doesn't know it, so an engine that sends it needs `irori = ">=1.9.0"` |
 | `app_answer { id, value?, error? }` | — | (answers `app_request`) |
 
@@ -175,7 +175,9 @@ for a kind added after it was built.
 People-facing spellings such as `brightness_pct` are the engine's to convert. The core builds the call's context itself:
 `Origin::Automation { extension: <this extension>, run_id }`, with `parent_id` if given (the
 context of the state change that started the run). An engine can't claim to be another
-extension or a person.
+extension or a person. `run_name` is what the engine calls what is running, such as the flow's
+name: the core keeps it with the call, without line breaks and at most 100 characters, and the
+device page says it ("by the flow Hall lights"). Irori 1.10.0 and older ignore it.
 
 Errors of `call_service` begin with a code so an engine can branch without parsing prose:
 `unknown_entity:`, `not_supported:`, `not_running:`, `unavailable:`, `failed:`, `timeout:`.
@@ -206,7 +208,8 @@ For each running extension with an `app` contribution, the core:
   30 s timeout (a backtest can take a moment). `503` if the engine isn't running. A regular user
   may ask only an extension with `users = true` that the home trusts with it; to any other it
   answers `404`, as if it had no page. A flow saved, turned on or off, deleted or brought back, or
-  tested for real, by anyone, is written to the activity log;
+  tested for real, by anyone, is written to the activity log, and so is a file changed on the
+  Files page ([files.md](files.md));
 - lists at `GET /api/apps` all of them for an owner, and for a regular user only those they may
   open. (The home a regular user is shown says nothing of extensions, so their sidebar and the
   frame are made from this list.)
@@ -251,6 +254,8 @@ Page → shell: `{ irori: 1, id, op, args }`. Shell → page: `{ irori: 1, id, v
 | `history` `{ entity_id }` | `history:read` | The last day of one entity's changes |
 | `add_devices` `{ protocol, entities }` | the owner | Devices the page needs that `protocol` found and is holding, by the entities of theirs it uses. The shell names them in its own window, which the page can't draw over or answer for, and adds them only if the owner says yes (`POST /api/devices/add` with `entities`, [api.md](api.md) §3). Answers `{ added }`, or an error when the owner said no. Nothing is asked when none of them is held |
 | `navigate` `{ path }` | — | Updates the address bar's `/apps/<id>/<path>`, so back/forward and deep links work |
+| `download` `{ name, data }` | the owner | Has the browser save a file. `data` is its bytes in base64, up to 50 MB. The frame itself isn't allowed to save files. The shell takes folders and invisible characters out of the name and gives the file no type, so the browser saves it and doesn't open it. In the Android app a file can be up to 1.5 MB |
+| `unsaved` `{ unsaved }` | — | Says whether the page has changes that aren't saved. While it has, the shell asks before a link in Irori leads away from the page, and the browser before the tab is closed or reloaded. The browser's Back button isn't held up |
 | `log` `"…"` | — | Writes a line to the shell's console, unanswered: how a page reports its own crash |
 
 | `event` | When |

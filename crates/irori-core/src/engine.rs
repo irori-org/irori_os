@@ -343,6 +343,7 @@ impl EngineLink {
                 command,
                 data,
                 run_id,
+                run_name,
                 parent_id,
             } => {
                 if let Err(error) = self.allowed(ApiScope::ServicesCall) {
@@ -360,6 +361,7 @@ impl EngineLink {
                     run_id,
                 });
                 context.parent_id = parent_id;
+                core.note_automation_call(&context, run_name.as_deref(), None);
                 let core = core.clone();
                 let out = self.out_tx.clone();
                 tokio::spawn(async move {
