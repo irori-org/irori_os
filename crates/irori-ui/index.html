@@ -1717,14 +1717,12 @@
                     transition: opacity var(--dur-base) var(--ease-out),
                                 translate var(--dur-layout) var(--ease-out); }
     .drawer.open .drawer-inner { opacity: 1; translate: 0 0; }
-    /* A group of a list: its rows slide out from under the heading, the last row first, and slide
-       back under it. They keep their full height and are held to the bottom of the drawer, which
-       does the clipping, so they move exactly as far as its edge does. A longer group takes
-       longer, up to twelve rows. */
+    /* A group of a list: its rows slide out from under the heading, and back under it. They keep
+       their full height and are held to the bottom of the drawer, which does the clipping, so
+       they move exactly as far as its edge does. The slide itself is `slide` in fold.rs. */
     .grouped .fold-row > .drawer {
-        --roll: calc(var(--dur-layout) * (.7 + .075 * min(var(--rows, 1), 12)));
         grid-template-rows: minmax(0, 0fr); align-content: end; overflow: hidden;
-        transition: grid-template-rows var(--roll) cubic-bezier(.3, 0, .1, 1); }
+        transition: none; }
     .grouped .fold-row > .drawer.open { grid-template-rows: minmax(0, 1fr); }
     .grouped .fold-row > .drawer > .drawer-inner {
         align-self: end; height: max-content; opacity: 1; translate: none; transition: none; }

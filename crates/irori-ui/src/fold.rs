@@ -9,7 +9,10 @@
 //! anything being typed in it survives being folded away; while folded it is `inert`, so nobody
 //! tabs into what they can't see.
 
+use leptos::html::Div;
 use leptos::prelude::*;
+use web_sys::js_sys::{Array, Function, Object, Reflect};
+use web_sys::wasm_bindgen::{JsCast, JsValue};
 
 /// What a fold's heading says.
 pub struct Head {
@@ -31,38 +34,124 @@ pub fn fold(
     toggle: impl Fn() + 'static,
     body: AnyView,
 ) -> AnyView {
-    draw(id, None, head, open, toggle, body)
+    draw(id, head, open, toggle, body, NodeRef::new())
 }
 
-/// A fold that holds a list of `rows` rows. The stylesheet gives a longer list more time to roll,
-/// so that the rows of a long group do not go past too fast to follow.
+/// A fold that holds a list: its rows slide out from under the heading and back ([`slide`]).
 pub fn fold_of_rows(
-    rows: usize,
     head: Head,
     open: Signal<bool>,
     toggle: impl Fn() + 'static,
     body: AnyView,
 ) -> AnyView {
-    draw(
-        None,
-        Some(format!("--rows:{rows}")),
-        head,
-        open,
-        toggle,
-        body,
-    )
+    let drawer = NodeRef::<Div>::new();
+    let sliding = StoredValue::new_local(Vec::<JsValue>::new());
+    Effect::new(move |was: Option<bool>| {
+        let now = open.get();
+        if was.is_some_and(|was| was != now)
+            && let Some(drawer) = drawer.get_untracked()
+        {
+            slide(&drawer, now, sliding);
+        }
+        now
+    });
+    draw(None, head, open, toggle, body, drawer)
+}
+
+/// How long rows take to slide over `way` pixels: longer over more, so they can be followed.
+fn pace(way: f64) -> f64 {
+    (180.0 + way * 0.5).min(450.0)
+}
+
+/// Slides a list's rows out from under its heading, or back under it. Only what fits on the
+/// screen slides, with the first rows in it: all of a long list in the same time would be a blur,
+/// with its last rows first. The rest is below the screen, and is there at once.
+///
+/// The stylesheet gives the drawer its two ends. This is what is drawn between them, so a browser
+/// that can't is left with the right one.
+fn slide(
+    drawer: &web_sys::HtmlElement,
+    open: bool,
+    sliding: StoredValue<Vec<JsValue>, LocalStorage>,
+) {
+    let Some(rows) = drawer.first_element_child() else {
+        return;
+    };
+    let edge = drawer.get_bounding_client_rect();
+    let all = rows.get_bounding_client_rect().height();
+    let screen = window()
+        .inner_height()
+        .ok()
+        .and_then(|height| height.as_f64())
+        .unwrap_or(all);
+    let way = all.min(screen - edge.top());
+    let before = sliding.try_update_value(std::mem::take).unwrap_or_default();
+    let halfway = before
+        .iter()
+        .any(|one| Reflect::get(one, &"playState".into()).is_ok_and(|state| state == "running"));
+    // Turned round half way, it goes back from where it is.
+    let from = match (halfway, open) {
+        (true, _) => edge.height().min(way),
+        (false, true) => 0.0,
+        (false, false) => way,
+    };
+    for one in &before {
+        call(one, "cancel", &Array::new());
+    }
+    if way < 1.0 || crate::count::still() {
+        return;
+    }
+    let to = if open { way } else { 0.0 };
+    let timing = object(&[
+        ("duration", pace(way).into()),
+        ("easing", "cubic-bezier(.3, 0, .1, 1)".into()),
+    ]);
+    let frames = |property: &str, from: String, to: String| {
+        Array::of2(
+            &object(&[(property, from.into())]),
+            &object(&[(property, to.into())]),
+        )
+    };
+    // The rows are held to the drawer's lower edge. Moved down by what doesn't fit, it is the
+    // first of them that are seen.
+    let past = format!("0 {}px", all - way);
+    let seen = frames("translate", past.clone(), past);
+    let edge = frames("height", format!("{from}px"), format!("{to}px"));
+    sliding.set_value(
+        [
+            call(&rows, "animate", &Array::of2(&seen, &timing)),
+            call(drawer, "animate", &Array::of2(&edge, &timing)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
+    );
+}
+
+fn object(entries: &[(&str, JsValue)]) -> Object {
+    let object = Object::new();
+    for (name, value) in entries {
+        let _ = Reflect::set(&object, &(*name).into(), value);
+    }
+    object
+}
+
+/// A method called by name: it needs no more of web-sys than this.
+fn call(on: &JsValue, method: &str, with: &Array) -> Option<JsValue> {
+    let method = Reflect::get(on, &method.into()).ok()?;
+    method.dyn_ref::<Function>()?.apply(on, with).ok()
 }
 
 fn draw(
     id: Option<String>,
-    style: Option<String>,
     head: Head,
     open: Signal<bool>,
     toggle: impl Fn() + 'static,
     body: AnyView,
+    drawer: NodeRef<Div>,
 ) -> AnyView {
     view! {
-        <div class="fold-row" class:open=move || open.get() id=id style=style>
+        <div class="fold-row" class:open=move || open.get() id=id>
             <div class="fold-head">
                 <button
                     type="button"
@@ -77,7 +166,7 @@ fn draw(
                 </button>
                 {head.actions.map(|actions| view! { <div class="fold-actions">{actions}</div> })}
             </div>
-            <div class="drawer" class:open=move || open.get() inert=move || (!open.get()).then_some("")>
+            <div node_ref=drawer class="drawer" class:open=move || open.get() inert=move || (!open.get()).then_some("")>
                 <div class="drawer-inner">{body}</div>
             </div>
         </div>
