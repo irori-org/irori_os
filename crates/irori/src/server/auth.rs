@@ -271,6 +271,7 @@ fn named_read(rest: &str) -> bool {
             | "assistant"
             | "recorder"
             | "network"
+            | "phones/addresses"
     ) || rest.starts_with("history/")
         // A picture is the camera's face on the page: an `<img>` that carries the cookie.
         || (rest.starts_with("entities/") && rest.ends_with("/picture"))

@@ -142,6 +142,10 @@ A service call made with a token is recorded as `origin.type = "api"` and that t
 
 For Irori's own page and the Android app (`android/`), not for programs: a token gets `403`.
 
+`GET /api/phones/addresses`, from a signed-in page, says where a phone can reach this home: the
+fields below without `code` and `seconds`. The page asks it first, and makes a code only once there
+is an address to put in the QR code, because a code lasts five minutes.
+
 `POST /api/phones/code`, from a signed-in page, makes a sign-in code for the person asking
 ([config.md](config.md) §3.10) and says what the QR code needs:
 

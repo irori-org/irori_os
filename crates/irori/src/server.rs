@@ -226,6 +226,7 @@ pub fn router(state: AppState) -> Router {
         )
         // A phone signing in with the code its person scanned (`server/phones.rs`).
         .route("/api/session/code", post(phones::sign_in))
+        .route("/api/phones/addresses", get(phones::addresses))
         .route(
             "/api/phones/code",
             post(phones::make).delete(phones::cancel),
@@ -15921,6 +15922,16 @@ mod tests {
         let (app, owner) = locked_home(&server).await?;
         let (status, _, _) = ask(&app, "POST", "/api/phones/code", None, None, true).await?;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
+        // Nor is anybody else told where the home is reached.
+        let path = "/api/phones/addresses";
+        let (status, _, _) = ask(&open, "GET", path, None, None, true).await?;
+        assert_ne!(status, StatusCode::OK);
+        let (status, _, _) = ask(&app, "GET", path, None, None, true).await?;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            auth::token_access(&axum::http::Method::GET, path),
+            auth::TokenAccess::Closed
+        );
         // Another site can't have the browser make one.
         let (status, _, _) =
             ask(&app, "POST", "/api/phones/code", None, Some(&owner), false).await?;
@@ -16013,6 +16024,17 @@ echo '{"type":"state_report","report":{"unique_id":"address","state":{"kind":"se
         assert_eq!(made["fingerprint"], "AB:CD");
         assert_eq!(made["home"], "192.168.1.20:8480");
         assert_eq!(made["outside"], serde_json::Value::Null);
+
+        // The same before a code is made, which making none leaves as it is.
+        let path = "/api/phones/addresses";
+        let (status, known, _) = ask(&app, "GET", path, None, Some(&cookie), true).await?;
+        assert_eq!(status, StatusCode::OK, "{known}");
+        for said in ["https", "fingerprint", "home", "outside", "outside_unknown"] {
+            assert_eq!(known[said], made[said], "{said}");
+        }
+        assert_eq!(known.get("code"), None);
+        let code = made["code"].as_str().unwrap_or_default();
+        assert_eq!(scan(&app, code).await?.0, StatusCode::OK, "still good");
 
         // Asked for through the tunnel, the public name is the outside address.
         let request = Request::post("/api/phones/code")
@@ -18177,6 +18199,7 @@ echo '{"type":"state_report","report":{"unique_id":"address","state":{"kind":"se
         ("POST", "/api/session", Open),
         ("DELETE", "/api/session", Open),
         ("POST", "/api/session/code", Open),
+        ("GET", "/api/phones/addresses", Phone),
         ("POST", "/api/phones/code", Phone),
         ("DELETE", "/api/phones/code", Phone),
         ("POST", "/api/setup", Open),

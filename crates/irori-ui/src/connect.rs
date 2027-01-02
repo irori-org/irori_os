@@ -1,15 +1,15 @@
 //! The Phone app row of Settings: a QR code that connects the Android app to this home and signs
 //! its person in.
 //!
-//! The server makes the sign-in code and suggests the addresses; the QR code is put together
-//! here, so changing an address draws it again and needs no new sign-in code. What it holds is
-//! read by `Connection.kt` in `android/`.
+//! The addresses come first, filled in with what the server knows: a sign-in code lasts five
+//! minutes, so none is made until there is an address to put beside it. The QR code is put
+//! together here. What it holds is read by `Connection.kt` in `android/`.
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use web_sys::js_sys::Date;
 
-use crate::api::{self, PhoneCode};
+use crate::api::{self, PhoneAddresses, PhoneCode};
 
 /// The first line of the text in the code. Plain text on purpose: a link would let another app on
 /// the phone offer to open it, and take the sign-in code.
@@ -83,8 +83,8 @@ fn host(address: &str) -> &str {
     host.strip_suffix('.').unwrap_or(host)
 }
 
-/// The text of the QR code: one thing a line, an absent one an empty line.
-fn text(made: &PhoneCode, home: &str, outside: &str) -> Result<String, &'static str> {
+/// The home and the outside address as they go into the code, or what is wrong with them.
+fn addresses(home: &str, outside: &str) -> Result<(String, String), &'static str> {
     let (home, outside) = (address(home)?, address(outside)?);
     if home.is_empty() && outside.is_empty() {
         return Err("Enter at least one address.");
@@ -96,8 +96,13 @@ fn text(made: &PhoneCode, home: &str, outside: &str) -> Result<String, &'static 
     if host(&home) == host(&outside) {
         return Err("Both addresses have the same name. Enter one here, and the other in the app.");
     }
+    Ok((home, outside))
+}
+
+/// The text of the QR code: one thing a line, an absent one an empty line.
+fn text(made: &PhoneCode, home: &str, outside: &str) -> String {
     let fingerprint = made.fingerprint.as_deref().unwrap_or_default();
-    Ok([MARK, &home, &outside, fingerprint, &made.code].join("\n"))
+    [MARK, home, outside, fingerprint, &made.code].join("\n")
 }
 
 /// How long the code still lasts, as a person reads a clock.
@@ -110,7 +115,10 @@ pub fn Section() -> impl IntoView {
     let crate::Session(session) = expect_context::<crate::Session>();
     let signed_in =
         move || session.with(|s| s.as_ref().is_some_and(|s| s.locked && s.user.is_some()));
-    let made = RwSignal::new(None::<PhoneCode>);
+    // What Irori knows of its own addresses, asked before a code is made.
+    let known = RwSignal::new(None::<PhoneAddresses>);
+    // The code, and the two addresses it was made for.
+    let made = RwSignal::new(None::<(PhoneCode, String, String)>);
     let (home, outside) = (RwSignal::new(String::new()), RwSignal::new(String::new()));
     let trouble = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
@@ -139,7 +147,32 @@ pub fn Section() -> impl IntoView {
         }
     });
 
-    let make = move |_| {
+    let look = move || {
+        trouble.set(None);
+        spawn_local(async move {
+            match api::phone_addresses().await {
+                Ok(found) => {
+                    home.set(found.home.clone().unwrap_or_default());
+                    outside.set(found.outside.clone().unwrap_or_default());
+                    known.set(Some(found));
+                }
+                Err(why) => trouble.set(Some(why)),
+            }
+        });
+    };
+    let may = Memo::new(move |_| signed_in());
+    Effect::new(move |_| {
+        if may.get() && known.with_untracked(Option::is_none) {
+            look();
+        }
+    });
+
+    let ready = Memo::new(move |_| addresses(&home.get(), &outside.get()));
+    let empty = move || home.with(|h| h.trim().is_empty()) && outside.with(|o| o.trim().is_empty());
+    let make = move || {
+        let Ok((to_home, to_outside)) = ready.get_untracked() else {
+            return;
+        };
         if busy.get_untracked() {
             return;
         }
@@ -148,11 +181,9 @@ pub fn Section() -> impl IntoView {
         spawn_local(async move {
             match api::make_phone_code().await {
                 Ok(code) => {
-                    home.set(code.home.clone().unwrap_or_default());
-                    outside.set(code.outside.clone().unwrap_or_default());
                     seconds.set(code.seconds);
                     ends.set_value(Date::now() + code.seconds as f64 * 1000.0);
-                    made.set(Some(code));
+                    made.set(Some((code, to_home, to_outside)));
                 }
                 Err(why) => trouble.set(Some(why)),
             }
@@ -204,69 +235,127 @@ pub fn Section() -> impl IntoView {
                     <p class="muted small">"Set an owner password first."</p>
                 }.into_any();
             }
-            let Some(code) = made.get() else {
+            if let Some((code, to_home, to_outside)) = made.get() {
+                let to = |label: &'static str, address: String| {
+                    (!address.is_empty()).then(|| view! {
+                        <div><dt class="muted small">{label}</dt><dd>{address}</dd></div>
+                    })
+                };
                 return view! {
-                    <button type="button" class="press" disabled=move || busy.get() on:click=make>
+                    <div class="phone-connect">
+                        <div class="phone-connect-code">
+                            {crate::qr::view(&text(&code, &to_home, &to_outside))}
+                            <p class="muted small" role="timer">
+                                "Expires in " {move || left(seconds.get())}
+                            </p>
+                        </div>
+                        <div class="phone-connect-about">
+                            <p>
+                                "Do not share this code. Until it is used or expires, anyone who \
+                                 scans it is signed in as you."
+                            </p>
+                            <dl>
+                                {to("Home address", to_home)}
+                                {to("Outside address", to_outside)}
+                            </dl>
+                            <button type="button" class="press" on:click=hide>
+                                "Cancel code"
+                            </button>
+                        </div>
+                    </div>
+                }.into_any();
+            }
+            let Some(found) = known.get() else {
+                // Nothing to press while it is asked; a way to ask again once that failed.
+                return trouble.with(Option::is_some).then(|| view! {
+                    <button type="button" class="press" on:click=move |_| look()>
+                        "Try again"
+                    </button>
+                }).into_any();
+            };
+            let https = found.https;
+            // With no way in from outside yet, home is a choice of its own, and it needs https.
+            let choice = !https && found.outside.is_none() && !found.outside_unknown;
+            const FOUND: &str = "Found by Irori. Change it if the phone uses another address.";
+            view! {
+                <form
+                    class="phone-connect-about"
+                    on:submit=move |event| {
+                        event.prevent_default();
+                        make();
+                    }
+                >
+                    {choice.then(|| view! {
+                        <div class="phone-connect-way">
+                            <h4>"Only at home"</h4>
+                            <p class="muted small">
+                                "The app connects over https only, and this Irori does not serve \
+                                 it. Stop Irori, add these options to the command that starts it, \
+                                 and open this page again:"
+                            </p>
+                            <code>
+                                <span>"--tls"</span> " "
+                                <span>"--bind 0.0.0.0:8480"</span> " "
+                                <span>"--allow-unauthenticated-lan"</span>
+                            </code>
+                            <p class="muted small">
+                                "The browser then warns once about the certificate, because Irori \
+                                 made it itself."
+                            </p>
+                        </div>
+                        <h4>"At home and away"</h4>
+                    })}
+                    {https.then(|| field(
+                        "Home address",
+                        if found.home.is_some() {
+                            FOUND
+                        } else {
+                            "How the phone reaches Irori on your home network. Irori did not find \
+                             it. If Irori was started for this computer only, start it with \
+                             --bind 0.0.0.0:8480 --allow-unauthenticated-lan."
+                        },
+                        home,
+                    ))}
+                    {field(
+                        "Outside address",
+                        if found.outside.is_some() {
+                            FOUND
+                        } else if found.outside_unknown {
+                            "An extension makes Irori reachable from the internet, but Irori does \
+                             not know the address. Enter it here, or add that extension's device on \
+                             the Devices page."
+                        } else if https {
+                            "How the phone reaches Irori from the internet, for example through a \
+                             Cloudflare Tunnel. Leave it empty if you have none."
+                        } else {
+                            "How the phone reaches Irori from the internet, for example through a \
+                             Cloudflare Tunnel."
+                        },
+                        outside,
+                    )}
+                    {(!choice).then(|| view! {
+                        <p class="muted small">
+                            {if https {
+                                "With both addresses, the app uses the home address when it \
+                                 answers and the outside address when it does not. One is enough."
+                            } else {
+                                "The phone uses the outside address at home too. To let it connect \
+                                 directly at home, start Irori with --tls, and change the address \
+                                 of Irori in the tunnel's settings to https."
+                            }}
+                        </p>
+                    })}
+                    {move || ready.get().err().filter(|_| !empty()).map(|why| view! {
+                        <p class="why">{why}</p>
+                    })}
+                    <button
+                        type="submit"
+                        class="press"
+                        disabled=move || busy.get() || ready.with(Result::is_err)
+                    >
                         "Show QR code"
                     </button>
-                }.into_any();
-            };
-            let https = code.https;
-            let unknown = https && code.home.is_none();
-            let tunnel = code.outside_unknown;
-            let drawn = move || match text(&code, &home.get(), &outside.get()) {
-                Ok(text) => crate::qr::view(&text),
-                Err(why) => view! { <p class="why">{why}</p> }.into_any(),
-            };
-            view! {
-                <div class="phone-connect">
-                    <div class="phone-connect-code">
-                        {drawn}
-                        <p class="muted small" role="timer">
-                            "Expires in " {move || left(seconds.get())}
-                        </p>
-                    </div>
-                    <div class="phone-connect-about">
-                        <p>
-                            "Do not share this code. Until it is used or expires, anyone who scans \
-                             it is signed in as you."
-                        </p>
-                        {(!https).then(|| view! {
-                            <p class="muted small">
-                                "Irori does not serve https, so the app cannot connect at home. \
-                                 Start Irori with --tls, or enter only an outside address."
-                            </p>
-                        })}
-                        {unknown.then(|| view! {
-                            <p class="muted small">
-                                "Irori did not find its address on your home network. If it was \
-                                 started for this computer only, start it with --bind 0.0.0.0:8480 \
-                                 --allow-unauthenticated-lan."
-                            </p>
-                        })}
-                        {https.then(|| field(
-                            "Home address",
-                            "How the phone reaches Irori on your home network.",
-                            home,
-                        ))}
-                        {tunnel.then(|| view! {
-                            <p class="muted small">
-                                "An extension makes Irori reachable from the internet, but Irori \
-                                 does not know the address. Add that extension's device on the \
-                                 Devices page and create a new code, or enter the address here."
-                            </p>
-                        })}
-                        {field(
-                            "Outside address",
-                            "How the phone reaches Irori from the internet, for example through a \
-                             Cloudflare Tunnel. Leave it empty if you have none.",
-                            outside,
-                        )}
-                        <button type="button" class="press" on:click=hide>
-                            "Cancel code"
-                        </button>
-                    </div>
-                </div>
+                </form>
             }.into_any()
         }}
         {move || trouble.get().map(|why| view! { <p class="why">{why}</p> })}
@@ -281,18 +370,19 @@ mod tests {
         PhoneCode {
             code: "c0de".into(),
             seconds: 300,
-            https: true,
             fingerprint: Some("AB:CD".into()),
-            home: None,
-            outside: None,
-            outside_unknown: false,
         }
+    }
+
+    /// The text of the code for addresses as they were typed.
+    fn written(made: &PhoneCode, home: &str, outside: &str) -> Result<String, &'static str> {
+        addresses(home, outside).map(|(home, outside)| text(made, &home, &outside))
     }
 
     #[test]
     fn the_code_holds_one_thing_a_line() {
         assert_eq!(
-            text(
+            written(
                 &made(),
                 " https://192.168.1.20:8480/settings ",
                 "home.example.com"
@@ -305,7 +395,7 @@ mod tests {
             ..made()
         };
         assert_eq!(
-            text(&bare, "", "home.example.com").as_deref(),
+            written(&bare, "", "home.example.com").as_deref(),
             Ok("Irori phone 1\n\nhome.example.com\n\nc0de")
         );
     }
@@ -350,10 +440,7 @@ mod tests {
             ("fd00::1", ""),
             ("[fd00::1", ""),
         ] {
-            assert!(
-                text(&made(), home, outside).is_err(),
-                "{home:?} {outside:?}"
-            );
+            assert!(addresses(home, outside).is_err(), "{home:?} {outside:?}");
         }
     }
 

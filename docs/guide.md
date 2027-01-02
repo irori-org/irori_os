@@ -85,10 +85,11 @@ A dashboard's own full-screen page (`?kiosk`) can be added too: the shortcut ope
 dashboard.
 
 **The Irori app for Android** uses the home address at home and the outside address elsewhere. It
-is a test build for now ([how to install it](../android/README.md)), and Irori must run with
-`--tls`. To connect it, open **Settings → Phone app** on another screen, select **Show QR code**, and
-scan the code with the app. It also signs you in, so do not share the code: it works once, for five
-minutes.
+is a test build for now ([how to install it](../android/README.md)). To use the home address, Irori
+must run with `--tls`; without it, the app uses the outside address everywhere. To connect the app,
+open **Settings → Phone app** on another screen. It fills in the addresses Irori knows, and **Show QR
+code** is available once there is at least one. Scan the code with the app. It also signs you in, so
+do not share the code: it works once, for five minutes.
 
 ## Devices, rooms and extensions
 
