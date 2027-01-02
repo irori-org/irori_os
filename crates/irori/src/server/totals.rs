@@ -1,4 +1,4 @@
-//! `GET /api/history/totals` (`docs/specs/api.md` §7.1): how much several counters changed, by
+//! `GET /api/history/totals` (`docs/specs/api.md` §3.2): how much several counters changed, by
 //! hour, day or month on the home's clock.
 
 use std::collections::BTreeMap;

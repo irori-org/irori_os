@@ -64,6 +64,8 @@ config/
   handovers.toml  devices handed over to another way of reaching them; only once there is one
   extensions/
     <id>.toml     an extension's settings that aren't secret
+  dashboards/     the home's own dashboards, and people.toml: who may open those from extensions
+                  (docs/specs/dashboards.md §2, §10)
 ```
 
 How the files relate to the core, the UI and the database:

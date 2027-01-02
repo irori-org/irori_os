@@ -1,19 +1,20 @@
 # Spec: the energy dashboard
 
-Status: **proposed** (issue #155). Nothing in this document is built.
+Status: **built** (issue #155), except what §6 says Tesla still needs. It was tried with simulated
+meters, not with the sensors of a real home.
 
 A dashboard that shows where the home's electricity comes from and where it goes: solar, grid,
 battery, car and appliances, now and over a day, week, month and year. It also shows how much of
 the solar was used at home, by hour of day, week, month and quarter (#120).
 
 It is an official extension, `energy`, that contains one dashboard. Irori itself learns nothing
-about energy. It gains five general abilities (§5) that any extension or dashboard can use. A
-sixth, for readings that arrive late, can follow (§6).
+about energy. It has five general abilities for it (§5) that any extension or dashboard can use. A
+sixth, for readings that arrive late, can follow (§6). It needs Irori 1.11.0.
 
-![The energy dashboard at desktop width](../screenshots/energy-design/desktop.png)
+![The energy dashboard at desktop width](../screenshots/energy/desktop.png)
 
-*A mockup with simulated numbers. [The same at phone
-width](../screenshots/energy-design/phone.png).*
+*With simulated meters. [The same at phone width](../screenshots/energy/phone.png), and [its
+settings](../screenshots/energy/settings.png).*
 
 ## 1. Decisions
 
@@ -26,7 +27,7 @@ Made by the maintainer:
 | Which sensor is solar, grid or battery | Chosen in the extension's settings |
 | Money | In the first version. Prices are in the extension's settings |
 
-Everything else here is a proposal. The open questions are in §9.
+What was decided on the way is in §9.
 
 **Why not an `app` page.** An extension can already ship a page of its own
 ([automations.md](automations.md) §B3). That page is for owners only, unless the extension is
@@ -41,7 +42,7 @@ From top to bottom. At phone width the order is the same, in one column.
 |---|---|
 | **Now** | Power from solar, battery and grid to the home, car, battery and grid, with the age of the oldest reading |
 | **Totals** | A day, week, month or year, with buttons to go back. One sentence, the kWh figures, the cost, and a chart. Above the line: what the home used, from solar, battery and grid. Below it: solar stored and solar exported |
-| **Where the solar went** | Used directly, stored, exported. By hour of day (a year or one quarter), week, month or quarter |
+| **Where the solar went** | Used directly, stored, exported. By hour of day, week, month or quarter of one year, with its own buttons to go back. Hours and weeks can show one quarter of it |
 | **Exported and imported, by hour of day** | An average day, and how much of the import could have been covered by solar exported on the same day. The page says that this is an upper limit |
 | **What used it** | The car and each appliance, split into solar, battery and grid. The rest is a row named "Not measured" |
 
@@ -68,9 +69,9 @@ Rules for all of them:
 | Solar made | energy | For the solar parts |
 | Imported from the grid | energy | Yes |
 | Exported to the grid | energy | With solar |
-| Battery charged, battery discharged | energy, one each | With a battery |
+| Battery charged, battery discharged | energy, one each | With a battery. With only one of them, the battery is not shown, and the page says so |
 | Car | energy | No |
-| Appliances | a list of energy sensors | No |
+| Appliances | a list of energy sensors, 18 at most | No |
 | Solar power, grid power, battery power | power | For **Now** only |
 | Car power | power | No |
 | Battery level | battery, % | No |
@@ -80,8 +81,8 @@ Rules for all of them:
 - Grid power is positive while importing, and battery power is positive while discharging. Each has
   a switch to reverse it.
 - **Solar, grid and battery should come from one device** when it measures all three. Home use is
-  worked out from them, so meters read at different times give false peaks. The settings page says
-  so when they are on different devices.
+  worked out from them, so meters read at different times give false peaks. The help text of the
+  first setting says so.
 - There is no setting for home use. Using the worked-out value means that the parts always add up.
 - An appliance behind another measured one (a plug on a measured circuit) would be counted twice.
   In the first version the help text says to choose only one of them.
@@ -132,6 +133,11 @@ An hour that doesn't meet the conditions has readings that disagree. Up to 0.05 
 rounding. Beyond that, its measured totals count, its split is not worked out, and the page says
 how many hours that was.
 
+**Nights.** Some solar inverters turn off at night, so they have no reading then. When only the solar
+reading is missing, past midnight and for no longer than a night, the solar of those hours is 0.
+Tonight, before midnight, a gap that began at 15:00 or later counts as a night too. Any other hour
+without one of the readings is missing, and is left out of every figure.
+
 ### 4.2 What is in the battery
 
 Grid energy stored in the battery stays grid energy, so charging at night does not raise the share
@@ -164,14 +170,13 @@ unknown content, and it is counted as grid energy.
 An hour belongs to the day and the price it has on the home's clock. On the days the clock changes,
 there are 23 or 25 hours.
 
-## 5. What Irori needs first
+## 5. What Irori has for it
 
-None of these is about energy. Each can be its own PR.
+None of these is about energy.
 
 ### 5.1 A dashboard in an extension
 
-`contributes.dashboard` is reserved today and ignored with a warning
-([extensions.md](extensions.md) §6.2).
+Specified in [dashboards.md](dashboards.md) §10.
 
 ```toml
 [[contributes.dashboard]]
@@ -186,52 +191,52 @@ path = "dashboard"      # a folder with dashboard.toml and the page
   replaces it and an uninstall removes it.
 - The owner chooses who may open it, in **Details**, as for any dashboard. Irori keeps that choice
   in the config folder, outside the package, so an update doesn't lose it.
-- Saving settings checks their names today, not their values: the extension's process checks those
-  when it starts. With no process, Irori has to check the values against `config_schema` before it
-  saves them.
+- An extension's process checks the values of its settings when it starts. With no process, Irori
+  checks them against `config_schema` before it saves them.
 - An id already used by a dashboard in the config folder is refused at install, with the reason.
 
 ### 5.2 A sensor picker in extension settings
 
-The settings form has text, numbers, switches, choices, secrets and comma-separated lists. An
-entity id has to be typed today. A new string format gives a list to choose from:
+Specified in [extensions.md](extensions.md) §6.3. A string format gives a list to choose from:
 
 ```json
 "solar_energy": {
   "type": "string",
   "format": "entity",
-  "x-irori-entity": { "kind": "sensor", "device_class": ["energy"], "state_class": ["total", "total_increasing"] }
+  "x-irori-entity": { "kind": "sensor", "device_class": ["energy"], "state_class": ["total", "total_increasing"],
+                      "words": ["solar", "pv"] }
 }
 ```
 
 - An array of these is a list of entities.
 - The picker shows each entity's name, device, area and current value.
-- It can suggest, and the owner confirms. The suggestion comes from words in the schema that are
-  matched against entity names, so Irori needs no list of energy devices.
+- Entities with one of the `words` in their name come first. The owner chooses: nothing is filled in
+  by itself, and Irori needs no list of energy devices.
 - An entity that is gone is shown as gone, not silently removed.
-- A choice can be cleared. The form can't set a saved field back to empty today, and an owner who
-  sells the car has to be able to.
+- A choice can be cleared, for an owner who sells the car.
 
 ### 5.3 Rows in extension settings
 
-An array of flat objects is drawn as a table with **Add** and **Remove**. Prices need it, because
-each has a start date. The form has no such field today.
+An array of flat objects is drawn as rows with **Add** and **Remove**. Prices need it, because each
+has a start date (`"format": "date"`).
 
 ### 5.4 Settings in a dashboard
 
-For a dashboard from an extension only. Two additions to `irori.js`:
+For a dashboard from an extension only:
 
 ```ts
 const settings = await irori.settings();   // that extension's settings, without its secrets
-irori.on("settings", (settings) => …);
 ```
+
+When they change, an owner's open page is loaded again with the new ones. Another person has them
+the next time they open the dashboard.
 
 **Everyone who may open the dashboard can read these settings**, regular users included. Settings
 can hold more than sensors and prices, such as addresses or account names. So only settings whose
 schema says `"x-irori-dashboard": true` are given to the page. A secret never is, whatever its
 schema says.
 
-The page may read the entities chosen in `"format": "entity"` settings, in addition to those its
+The page may read the entities chosen in those marked settings with `"format": "entity"`, in addition to those its
 `dashboard.toml` names. The server works out that list. The energy dashboard names none itself, so
 it reads the chosen sensors and nothing else.
 
@@ -241,7 +246,7 @@ not among them, the page says so, and doesn't show a total that leaves it out.
 ### 5.5 Totals for several sensors
 
 `irori.summary` reads one entity, from a start until now, 9,000 hours at most. A year with ten
-sensors is ten requests, and an earlier year can't be reached. One request replaces them:
+sensors would be ten requests, and an earlier year can't be reached. One request replaces them:
 
 ```ts
 const totals = await irori.totals(["sensor.solar", "sensor.grid_in"], { since, until, per: "hour" });
@@ -256,10 +261,10 @@ const totals = await irori.totals(["sensor.solar", "sensor.grid_in"], { since, u
 - Counters only. A sensor that isn't one is refused by name.
 - `null` is a period with no record. It is not 0. A day or month with some hours missing has the
   sum of the others, and `hours` says how many that is.
-- **The recorder has to tell "no reading" from "no change".** Today it writes 0 for a counter in
-  every hour without a new reading, also while Irori was stopped or the device was offline. It
-  should mark an hour when the sensor was unavailable or Irori wasn't running. A counter that is
-  available and doesn't change is a real 0. Hours already recorded can't be told apart afterwards.
+- **The recorder tells "no reading" from "no change".** An hour in which the sensor was unavailable
+  the whole time, or Irori wasn't running, has no record. A counter that is available and doesn't
+  change is a real 0. Irori before 1.11.0 wrote 0 for both, and the hours it recorded can't be told
+  apart afterwards.
 - At most 24 entities and 9,000 periods in an answer. More is refused, not cut.
 - The same check as `summary`: only entities the page may read, as the person looking.
 
@@ -307,32 +312,21 @@ handover, starts with no past.
 - A dashboard made with AI doesn't see this extension's settings. It names its own sensors and does
   its own sums, so its numbers can differ slightly.
 
-## 8. Order of work
+## 8. What is left
 
-1. Totals for several sensors, and hours with no reading (§5.5). First, because hours recorded
-   before it can't be corrected.
-2. A dashboard in an extension (§5.1).
-3. The sensor picker and rows in settings (§5.2, §5.3), then settings in a dashboard (§5.4).
-4. The extension: first the calculation, in one file that uses no browser features, with tests for
-   §4. Then the page.
-5. Tesla: totals in the right hour, and charging at home (§6).
-6. The **Try Irori** demo, after review. It has no battery or car, its server stand-in
-   (`demo/fake.js`) has to answer the new requests, and `demo/history.js` makes export exactly half
-   of the solar, so every chart would show 50%.
+1. Tesla: totals in the right hour, and charging at home (§6).
+2. The **Try Irori** demo. It has no battery or car, its server stand-in (`demo/fake.js`) has to
+   answer the new requests, and `demo/history.js` makes export exactly half of the solar, so every
+   chart would show 50%.
+3. A check against a year of hourly totals of a real home.
 
-Step 5 doesn't hold up the others. Steps 1 to 3 are useful without this dashboard.
+## 9. Decided on the way
 
-Done when, from #155: a live power flow with totals per day, week and month, and how much solar was
-used at home and how much was exported.
-
-## 9. Open questions
-
-| Question | Proposal |
+| Question | Answer |
 |---|---|
-| Is stored solar shown as in §2? | Yes: its own part in each solar chart, never silently merged |
-| Are monthly price tiers or a fixed charge needed in the first version? | No. Prices by date and hour only |
-| Can an owner change the prebuilt dashboard with AI? | Not in the first version. Later: **Make a copy**, which becomes an ordinary dashboard |
-| Are the sensors of a real home enough? | Check against a year of real hourly totals before step 4. Needs the owner's permission |
+| How stored solar is shown | Its own part in each solar chart, never silently merged (§2) |
+| Monthly price tiers or a fixed charge | Not in the first version. Prices by date and hour only |
+| Changing the prebuilt dashboard with AI | Not in the first version. Later: **Make a copy**, which becomes an ordinary dashboard |
 
 ## 10. Not in this spec
 

@@ -122,7 +122,7 @@ it needs and no others.
 | `registry:read` | `GET /api/devices`, `/api/entities`, `/api/areas`, `/api/floors`, `/api/floorplan`, `/api/extensions`, `/api/helpers`, `/api/apps` |
 | `states:read` | `GET /api/states`, `GET /api/entities/<entity_id>/picture` |
 | `registry:read` and `states:read` | `GET /api/home` (the whole picture) |
-| `history:read` | `GET /api/history/<entity_id>` (a button's or scene's presses too, [entities.md](entities.md) §5.3), `GET /api/history/<entity_id>/summary?since=<RFC3339>`, `GET /api/devices/<device_id>/activity` |
+| `history:read` | `GET /api/history/<entity_id>` (a button's or scene's presses too, [entities.md](entities.md) §5.3), `GET /api/history/<entity_id>/summary?since=<RFC3339>`, `GET /api/history/totals`, `GET /api/devices/<device_id>/activity` |
 | `services:call` | `POST /api/command` |
 | `events:read`, with the two reads above | `GET /api/ws` |
 
@@ -380,6 +380,18 @@ card. Each change is `{ "what", "state", "by"? }`.
   a bridged system isn't in it.
 
 A device outside a person's rooms is `404`. A token needs `history:read`.
+
+`GET /api/history/totals?entities=<id>,<id>&since=<RFC3339>&until=<RFC3339>&per=hour` is how much
+several counters went up in each period: `{ "per", "starts", "values", "hours"? }`.
+
+- `per` is `hour` (the default), `day` or `month`, on the home's clock. Hours start on the hour in
+  UTC. `starts` has the start of each period, the first being the one `since` is in.
+- `values` has a list for each entity, as long as `starts`. `null` is a period with no record: the
+  sensor was unavailable, or Irori wasn't running. It is not 0.
+- `hours`, for days and months, says how many hours each sum has, so a sum with some hours missing
+  can be told from a whole one.
+- At most 24 entities and 9,000 periods. More is `422`, and so is an entity that isn't a counter
+  (`state_class` of `total` or `total_increasing`). One outside a person's rooms is `404`.
 
 `GET /api/history/<entity_id>` is `{ "entity", "states", "by"?, "truncated"?, "gaps"? }`: the
 last day's changes, oldest first, at most 2,000. When the day had more, the oldest are left out and
