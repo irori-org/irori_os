@@ -17688,7 +17688,7 @@ echo '{"type":"state_report","report":{"unique_id":"address","state":{"kind":"se
         Ok(())
     }
 
-    /// Holds an exclusive lock on the database so the next write fails at once.
+    /// Holds an exclusive lock on the database, so a write fails after waiting `db::BUSY`.
     fn hold_database(dir: &std::path::Path) -> anyhow::Result<rusqlite::Connection> {
         let conn = rusqlite::Connection::open(dir.join("irori.db"))?;
         conn.execute_batch("BEGIN EXCLUSIVE")?;
