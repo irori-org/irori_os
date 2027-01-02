@@ -31,8 +31,38 @@ pub fn fold(
     toggle: impl Fn() + 'static,
     body: AnyView,
 ) -> AnyView {
+    draw(id, None, head, open, toggle, body)
+}
+
+/// A fold that holds a list of `rows` rows. The stylesheet gives a longer list more time to roll,
+/// so that the rows of a long group do not go past too fast to follow.
+pub fn fold_of_rows(
+    rows: usize,
+    head: Head,
+    open: Signal<bool>,
+    toggle: impl Fn() + 'static,
+    body: AnyView,
+) -> AnyView {
+    draw(
+        None,
+        Some(format!("--rows:{rows}")),
+        head,
+        open,
+        toggle,
+        body,
+    )
+}
+
+fn draw(
+    id: Option<String>,
+    style: Option<String>,
+    head: Head,
+    open: Signal<bool>,
+    toggle: impl Fn() + 'static,
+    body: AnyView,
+) -> AnyView {
     view! {
-        <div class="fold-row" class:open=move || open.get() id=id>
+        <div class="fold-row" class:open=move || open.get() id=id style=style>
             <div class="fold-head">
                 <button
                     type="button"

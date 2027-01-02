@@ -15,7 +15,7 @@ use leptos_router::components::A;
 
 use super::grouping::{self, DeviceLine, DevicesBy, EntitiesBy, EntityLine, Section};
 use super::{Controls, remember, stored};
-use crate::fold::{Head, fold};
+use crate::fold::{Head, fold_of_rows};
 use crate::history::Histories;
 use crate::segmented::segmented;
 
@@ -149,6 +149,7 @@ fn device_group(
         section.icon,
         section.glyph,
         format!("{count} device{}", if count == 1 { "" } else { "s" }),
+        count,
         folded,
         filtering,
         body,
@@ -332,6 +333,7 @@ fn entity_group(
         section.icon,
         section.glyph,
         counted,
+        count,
         folded,
         filtering,
         body,
@@ -464,6 +466,7 @@ fn group(
     icon: Option<grouping::ProtocolIcon>,
     glyph: Option<&'static str>,
     count: String,
+    rows: usize,
     folded: RwSignal<BTreeSet<String>>,
     // While filtering, every group with a match is open: a folded group hiding the one result
     // would look like no result at all.
@@ -485,8 +488,8 @@ fn group(
         Some(note) => format!("{note} · {count}"),
         None => count,
     };
-    fold(
-        None,
+    fold_of_rows(
+        rows,
         Head {
             icon: icon
                 .map(|icon| super::icon(&icon.protocol, icon.has_icon))

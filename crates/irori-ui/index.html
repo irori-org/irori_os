@@ -437,7 +437,9 @@
     .list-bar-label { color: var(--muted); font: .65rem var(--mono); letter-spacing: .08em;
                       text-transform: uppercase; }
     .list-bar .switcher button { padding: .25rem .65rem; font-size: .8rem; }
-    .list-bar .fold-all { margin-left: auto; }
+    .list-bar .fold-all { margin-left: auto; white-space: nowrap; }
+    /* On a phone the choices need the whole line, so the button goes below them. */
+    @media (max-width: 40rem) { .list-bar:has(> .fold-all:not([hidden])) { flex-wrap: wrap; } }
     .table-scroll { overflow-x: auto; margin-bottom: 1.5rem; border: 1px solid var(--line);
                     border-radius: .5rem; background: var(--card); }
     .grouped .fold-head { background: var(--sunk); }
@@ -1713,6 +1715,17 @@
                     transition: opacity var(--dur-base) var(--ease-out),
                                 translate var(--dur-layout) var(--ease-out); }
     .drawer.open .drawer-inner { opacity: 1; translate: 0 0; }
+    /* A group of a list: its rows slide out from under the heading, the last row first, and slide
+       back under it. They keep their full height and are held to the bottom of the drawer, which
+       does the clipping, so they move exactly as far as its edge does. A longer group takes
+       longer, up to twelve rows. */
+    .grouped .fold-row > .drawer {
+        --roll: calc(var(--dur-layout) * (.7 + .075 * min(var(--rows, 1), 12)));
+        grid-template-rows: minmax(0, 0fr); align-content: end; overflow: hidden;
+        transition: grid-template-rows var(--roll) cubic-bezier(.3, 0, .1, 1); }
+    .grouped .fold-row > .drawer.open { grid-template-rows: minmax(0, 1fr); }
+    .grouped .fold-row > .drawer > .drawer-inner {
+        align-self: end; height: max-content; opacity: 1; translate: none; transition: none; }
     .history-head { display: flex; justify-content: flex-end; padding: .5rem .75rem 0; }
     .history-head .switcher button { padding: .2rem .6rem; font-size: .75rem; }
     /* A new range, or the chart against the table, arrives from the side its choice sits on.
