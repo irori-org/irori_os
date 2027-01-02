@@ -43,6 +43,7 @@ mod handover;
 mod live;
 mod people;
 mod phones;
+mod replacement;
 mod setup_code;
 mod terminal;
 
@@ -314,6 +315,7 @@ pub fn router(state: AppState) -> Router {
             "/api/devices/{id}/handover",
             get(handover::plan).post(handover::hand_over),
         )
+        .route("/api/devices/{id}/replacement", get(replacement::preview))
         .route("/api/entities/{id}", patch(edit_entity))
         .route("/api/entities/{id}/picture", get(camera_picture))
         .route("/api/entities/{id}/live", get(live::camera))
@@ -9532,6 +9534,427 @@ mod tests {
         Ok(())
     }
 
+    /// Two different meters, one to take the other's place. Both have a power reading (only the
+    /// old one's is a measurement to keep statistics of) and a temperature called "Left"; the
+    /// old one's "Right" could be the new one's "Outdoor" or nothing at all, and nothing on the
+    /// new one is like its "Contact".
+    struct Meters;
+
+    impl irori_protocol::Protocol for Meters {
+        type Config = NoSettings;
+        const MANIFEST: &'static str = r#"
+            [extension]
+            id = "meters"
+            name = "Meters"
+            version = "0.1.0"
+            irori = ">=0.0.0"
+
+            [[contributes.protocol]]
+            iot_class = "local_push"
+            entity_kinds = ["sensor", "binary_sensor", "switch"]
+        "#;
+        async fn run(
+            _: NoSettings,
+            mut ctx: irori_protocol::ProtocolContext,
+        ) -> Result<(), irori_protocol::ProtocolError> {
+            let failed = |e: anyhow::Error| irori_protocol::ProtocolError::new(e.to_string());
+            let temperature = serde_json::json!({
+                "kind": "sensor", "value_type": "number", "device_class": "temperature",
+                "unit": "°C",
+            });
+            let power = serde_json::json!({
+                "kind": "sensor", "value_type": "number", "device_class": "power", "unit": "W",
+            });
+            let mut measured = power.clone();
+            measured["state_class"] = "measurement".into();
+            for (device, entities) in [
+                (
+                    "old",
+                    vec![
+                        ("Power", measured),
+                        ("Left", temperature.clone()),
+                        ("Right", temperature.clone()),
+                        ("Contact", serde_json::json!({ "kind": "binary_sensor" })),
+                    ],
+                ),
+                (
+                    "new",
+                    vec![
+                        ("Consumption", power),
+                        ("Left", temperature.clone()),
+                        ("Outdoor", temperature),
+                        ("Relay", serde_json::json!({ "kind": "switch" })),
+                    ],
+                ),
+            ] {
+                ctx.describe_device(plain(device, device).map_err(failed)?)
+                    .await?;
+                for (name, capabilities) in entities {
+                    let entity = || -> anyhow::Result<irori_types::EntityDescription> {
+                        Ok(irori_types::EntityDescription::new(
+                            format!("{device}-{}", name.to_lowercase()).parse()?,
+                            serde_json::from_value(capabilities)?,
+                        )
+                        .with_name(Some(name.parse()?))
+                        .with_device_unique_id(Some(device.parse()?)))
+                    };
+                    ctx.describe_entity(entity().map_err(failed)?).await?;
+                }
+            }
+            while ctx.next().await.is_some() {}
+            Ok(())
+        }
+    }
+
+    /// Every file under `dir`, with what it holds.
+    fn files_in(
+        dir: &std::path::Path,
+    ) -> anyhow::Result<std::collections::BTreeMap<std::path::PathBuf, Vec<u8>>> {
+        let mut files = std::collections::BTreeMap::new();
+        for entry in std::fs::read_dir(dir)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                files.extend(files_in(&path)?);
+            } else {
+                let holds = std::fs::read(&path)?;
+                files.insert(path, holds);
+            }
+        }
+        Ok(files)
+    }
+
+    /// Looking at what replacing a device would involve says which entities are alike, which a
+    /// person has to choose between and what names the old ones, and changes nothing: no file,
+    /// nothing in the home, and nothing asked of Automations but to read.
+    #[tokio::test]
+    async fn a_replacement_is_previewed_without_changing_anything() -> anyhow::Result<()> {
+        use std::sync::Mutex;
+        let core = core();
+        let host = irori_core::ExtensionHost::start(
+            &core,
+            vec![irori_protocol::builtin::<Meters>().map_err(anyhow::Error::msg)?],
+            irori_core::Timing::default(),
+        )
+        .map_err(anyhow::Error::msg)?;
+        until("both meters are found", || {
+            known(&core, "meters_old") && known(&core, "meters_new")
+        })
+        .await?;
+        let server = Server::new(core.clone())?;
+        until("their entities are in the home", || {
+            core.entities().len() == 8
+        })
+        .await?;
+        let id = |device: &str, name: &str| {
+            core.entities()
+                .into_iter()
+                .find(|entity| {
+                    entity
+                        .device_id
+                        .as_ref()
+                        .is_some_and(|id| id.as_str() == device)
+                        && entity.name.as_str() == name
+                })
+                .map(|entity| entity.id.to_string())
+                .expect("one of the meters' entities")
+        };
+        let old = |name: &str| id("meters_old", name);
+        let new = |name: &str| id("meters_new", name);
+
+        // What names the old meter: an automation, a helper, its marker and a door on the plan.
+        let (power, left, contact) = (old("Power"), old("Left"), old("Contact"));
+        let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+        let mut calls = core.answer_app_requests_here(&"automations".parse()?);
+        let (methods, named) = (asked.clone(), power.clone());
+        tokio::spawn(async move {
+            while let Some(call) = calls.recv().await {
+                methods.lock().expect("the list").push(call.method.clone());
+                let answer = match call.method.as_str() {
+                    "flows.list" => Ok(serde_json::json!({ "flows": [
+                        { "id": "kettle", "name": "Kettle" },
+                        { "id": "other", "name": "Other" },
+                    ] })),
+                    "flows.get" if call.params["id"] == "kettle" => Ok(serde_json::json!({
+                        "flow": { "when": format!("num('{named}') > 5") }, "problems": [],
+                    })),
+                    "flows.get" => Ok(serde_json::json!({
+                        "flow": { "when": format!("num('{named}_2') > 5") }, "problems": [],
+                    })),
+                    other => Err(format!("a preview has no business asking for {other}")),
+                };
+                let _ = call.reply.send(answer);
+            }
+        });
+        std::fs::create_dir_all(server.config_dir().join("extensions"))?;
+        std::fs::write(
+            server.config_dir().join("extensions/helpers.toml"),
+            format!("[groups.warmth]\nname = \"Warmth\"\nmembers = [\"{left}\"]\n"),
+        )?;
+        let (status, floor) = server
+            .json(
+                "POST",
+                "/api/floors",
+                serde_json::json!({ "name": "Ground", "level": 0 }),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::CREATED, "{floor}");
+        let floor = floor["id"].as_str().expect("its id").to_owned();
+        let (status, why) = server
+            .json(
+                "PUT",
+                "/api/floorplan",
+                serde_json::json!({ "floors": { floor: {
+                    "walls": [{ "from": [0, 0], "to": [400, 0], "openings": [
+                        { "kind": "door", "at": 200, "width": 80, "sensor": contact },
+                    ] }],
+                    "devices": [
+                        { "device": "meters_old", "at": [100, 50] },
+                        { "device": "meters_old", "at": [200, 50], "copy": true },
+                        { "device": "meters_new", "at": [300, 50] },
+                    ],
+                } } }),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{why}");
+
+        let before = (
+            files_in(&server.config_dir())?,
+            core.devices(),
+            core.entities(),
+            core.floorplan(),
+            server.read("/api/audit").await?,
+        );
+        let path = "/api/devices/meters_old/replacement?to=meters_new";
+        let (status, body) = server.send(Request::get(path).body(Body::empty())?).await?;
+        let plan: serde_json::Value = serde_json::from_slice(&body)?;
+        assert_eq!(status, StatusCode::OK, "{plan}");
+        assert_eq!(
+            plan,
+            serde_json::json!({
+                "from": { "id": "meters_old", "name": "old", "through": "Meters" },
+                "to": { "id": "meters_new", "name": "new", "through": "Meters" },
+                "matched": [
+                    { "from": left, "to": new("Left"), "name": "Left", "to_name": "Left",
+                      "differs": false },
+                    { "from": power, "to": new("Consumption"), "name": "Power",
+                      "to_name": "Consumption", "differs": true },
+                ],
+                "ambiguous": [{
+                    "id": old("Right"), "name": "Right",
+                    "candidates": [{ "id": new("Outdoor"), "name": "Outdoor" }],
+                }],
+                "unmatched": [{ "id": contact, "name": "Contact" }],
+                "only_new": [{ "id": new("Relay"), "name": "Relay" }],
+                "automations": [{ "id": "kettle", "name": "Kettle", "entities": [power] }],
+                "helpers": [{ "id": "groups.warmth", "name": "Warmth", "entities": [left] }],
+                "floorplan": { "markers": 2, "openings": [contact] },
+            })
+        );
+        let after = (
+            files_in(&server.config_dir())?,
+            core.devices(),
+            core.entities(),
+            core.floorplan(),
+            server.read("/api/audit").await?,
+        );
+        assert_eq!(before, after);
+        assert_eq!(
+            *asked.lock().expect("the list"),
+            ["flows.list", "flows.get", "flows.get"]
+        );
+
+        // A pair has to be two devices of the home, both named.
+        for (path, expected) in [
+            (
+                "/api/devices/meters_old/replacement",
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                "/api/devices/meters_old/replacement?to=Not%20an%20id",
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                "/api/devices/meters_old/replacement?to=meters_old",
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                "/api/devices/meters_old/replacement?to=nobody",
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                "/api/devices/nobody/replacement?to=meters_new",
+                StatusCode::NOT_FOUND,
+            ),
+        ] {
+            let (status, _) = server.send(Request::get(path).body(Body::empty())?).await?;
+            assert_eq!(status, expected, "{path}");
+        }
+        host.shutdown().await;
+        Ok(())
+    }
+
+    /// Automations that can't be asked aren't taken for automations that don't use the device.
+    #[tokio::test]
+    async fn a_replacement_preview_says_when_automations_were_not_read() -> anyhow::Result<()> {
+        let (core, server, host) = comes_home().await?;
+        let mut calls = core.answer_app_requests_here(&"automations".parse()?);
+        tokio::spawn(async move {
+            while let Some(call) = calls.recv().await {
+                let _ = call.reply.send(Err("the disk is full".to_owned()));
+            }
+        });
+        let plan = server
+            .read("/api/devices/comes_lamp/replacement?to=comes_remote")
+            .await?;
+        assert_eq!(plan["automations"], serde_json::json!([]), "{plan}");
+        assert!(
+            plan["automations_unread"]
+                .as_str()
+                .is_some_and(|why| why.contains("the disk is full")),
+            "{plan}"
+        );
+        host.shutdown().await;
+        Ok(())
+    }
+
+    /// A device that has dropped out is the likeliest one to be replaced. What its entities
+    /// measured isn't kept, so the same kind is all that can be said, and a person chooses. Its
+    /// history and its row in `gone.toml` stay.
+    #[tokio::test]
+    async fn a_gone_device_is_previewed_without_guessing() -> anyhow::Result<()> {
+        let (core, server, host) = comes_home().await?;
+        let lamp: EntityId = "switch.comes_lamp".parse()?;
+        remote(&server, "turn_off").await?;
+        until("the lamp is gone", || !core.gone_devices().is_empty()).await?;
+        let gone = core.gone_devices();
+        let before = (
+            files_in(&server.config_dir())?,
+            server.history.last_day(&lamp).states.len(),
+        );
+        assert!(before.1 > 0, "it has history to keep");
+
+        let plan = server
+            .read("/api/devices/comes_lamp/replacement?to=comes_remote")
+            .await?;
+        assert_eq!(plan["from"]["name"], "Hall lamp", "{plan}");
+        assert_eq!(plan["from"]["through"], "Comes and goes", "{plan}");
+        assert_eq!(
+            plan["expires"],
+            serde_json::to_value(gone.values().next().expect("one").expires())?,
+            "{plan}"
+        );
+        assert_eq!(plan["matched"], serde_json::json!([]), "{plan}");
+        assert_eq!(
+            plan["ambiguous"][0]["id"],
+            serde_json::json!(lamp),
+            "{plan}"
+        );
+        assert_eq!(
+            plan["ambiguous"][0]["candidates"][0]["id"], "switch.comes_remote",
+            "{plan}"
+        );
+        // One that is gone can't take another's place.
+        let (status, _) = server
+            .send(
+                Request::get("/api/devices/comes_remote/replacement?to=comes_lamp")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        assert_eq!(core.gone_devices(), gone);
+        assert_eq!(
+            before,
+            (
+                files_in(&server.config_dir())?,
+                server.history.last_day(&lamp).states.len(),
+            )
+        );
+        host.shutdown().await;
+        Ok(())
+    }
+
+    /// One device reached two ways is handed over, not replaced.
+    #[tokio::test]
+    async fn the_same_hardware_is_not_its_own_replacement() -> anyhow::Result<()> {
+        let core = core();
+        let host = irori_core::ExtensionHost::start(
+            &core,
+            vec![
+                irori_protocol::builtin::<Here>().map_err(anyhow::Error::msg)?,
+                irori_protocol::builtin::<Hub>().map_err(anyhow::Error::msg)?,
+            ],
+            irori_core::Timing::default(),
+        )
+        .map_err(anyhow::Error::msg)?;
+        let server = Server::new(core.clone())?;
+        std::fs::write(
+            server.config_dir().join("devices.toml"),
+            "[devices.hub_plug]\nadded = true\n\n[devices.here_aa_bb_cc_dd_ee_01]\nadded = true\n",
+        )?;
+        server
+            .config
+            .edit(&core, |_| Ok(()))
+            .await
+            .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        until("both are in the home", || core.devices().len() == 2).await?;
+        let (status, body) = server
+            .send(
+                Request::get("/api/devices/hub_plug/replacement?to=here_aa_bb_cc_dd_ee_01")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        let body = String::from_utf8(body)?;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(body.contains("same device"), "{body}");
+        host.shutdown().await;
+        Ok(())
+    }
+
+    /// The preview names things all over the home, so only an owner who is signed in gets it:
+    /// not a person with some rooms, not a regular user with all of them, and not a token.
+    #[tokio::test]
+    async fn only_an_owner_previews_a_replacement() -> anyhow::Result<()> {
+        let House {
+            server: _server,
+            _host,
+            app,
+            owner,
+            leo,
+            mia,
+            camera_device,
+            ..
+        } = house_with_a_vault().await?;
+        let path = format!("/api/devices/{LAMP}/replacement?to={camera_device}");
+        let (status, plan, _) = ask(&app, "GET", &path, None, Some(&owner), true).await?;
+        assert_eq!(status, StatusCode::OK, "{plan}");
+        assert_eq!(plan["to"]["id"], camera_device, "{plan}");
+        for cookie in [&leo, &mia] {
+            let (status, why, _) = ask(&app, "GET", &path, None, Some(cookie), true).await?;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{why}");
+            assert!(!why.to_string().contains(&camera_device), "{why}");
+        }
+        let (status, why, _) = ask(&app, "GET", &path, None, None, true).await?;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{why}");
+
+        let (status, made, _) = ask(
+            &app,
+            "POST",
+            "/api/tokens",
+            Some(serde_json::json!({
+                "name": "Tablet", "scopes": ["registry:read", "states:read", "history:read"],
+            })),
+            Some(&owner),
+            true,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::CREATED, "{made}");
+        let secret = made["secret"].as_str().expect("shown once");
+        let (status, why) = bearer(&app, "GET", &path, None, secret).await?;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{why}");
+        Ok(())
+    }
+
     /// One plug, reached directly by `Here` (by its MAC) and through `Hub`, a bridge to another
     /// system that names the plug's MAC. Each has the plug's relay and motion sensor; the bridge
     /// also has a "connected" sensor the plug's own extension doesn't.
@@ -18109,6 +18532,10 @@ echo '{"type":"state_report","report":{"unique_id":"address","state":{"kind":"se
             ("server/activity.rs", include_str!("server/activity.rs")),
             ("server/backups.rs", include_str!("server/backups.rs")),
             ("server/trail.rs", include_str!("server/trail.rs")),
+            (
+                "server/replacement.rs",
+                include_str!("server/replacement.rs"),
+            ),
             ("server/auth.rs", include_str!("server/auth.rs")),
             ("assistant.rs", include_str!("assistant.rs")),
         ];
@@ -18248,6 +18675,7 @@ echo '{"type":"state_report","report":{"unique_id":"address","state":{"kind":"se
         ("DELETE", "/api/devices/{id}", Run),
         ("GET", "/api/devices/{id}/handover", Run),
         ("POST", "/api/devices/{id}/handover", Run),
+        ("GET", "/api/devices/{id}/replacement", Run),
         ("PATCH", "/api/entities/{id}", Run),
         ("GET", "/api/entities/{id}/picture", Hidden),
         ("GET", "/api/entities/{id}/live", Hidden),

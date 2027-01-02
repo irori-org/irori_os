@@ -47,35 +47,35 @@ fn helpers() -> ExtensionId {
 /// One of the two devices, as the page names it.
 #[derive(Debug, Clone, Serialize)]
 pub(super) struct Side {
-    id: DeviceId,
-    name: Name,
+    pub(super) id: DeviceId,
+    pub(super) name: Name,
     /// The extension that reaches it, by its own name where it has one.
-    through: String,
+    pub(super) through: String,
 }
 
 /// An entity of the device that steps aside, and the one that stands for it from now on.
 #[derive(Debug, Clone, Serialize)]
 pub(super) struct Pair {
-    from: EntityId,
-    to: EntityId,
-    name: Name,
+    pub(super) from: EntityId,
+    pub(super) to: EntityId,
+    pub(super) name: Name,
     /// What the one that stands for it is called.
-    to_name: Name,
+    pub(super) to_name: Name,
 }
 
 /// An entity of the device that steps aside with nothing to stand for it.
 #[derive(Debug, Clone, Serialize)]
 pub(super) struct Left {
-    id: EntityId,
-    name: Name,
+    pub(super) id: EntityId,
+    pub(super) name: Name,
 }
 
 /// Something of the home's that names the device's entities: an automation, or a helper.
 #[derive(Debug, Clone, Serialize)]
 pub(super) struct Uses {
-    id: String,
-    name: String,
-    entities: Vec<EntityId>,
+    pub(super) id: String,
+    pub(super) name: String,
+    pub(super) entities: Vec<EntityId>,
 }
 
 /// What handing a device over would do. Asking changes nothing: cancelling is not sending.
@@ -461,7 +461,12 @@ async fn plan_for(state: &AppState, id: &DeviceId) -> Result<Plan, Refusal> {
 
 /// The device being handed over to, as the page names it: in the home, or (handing back)
 /// stepped aside, when it goes by the name it's about to be given.
-fn side_of(core: &Core, id: &DeviceId, devices: &[Device], giving: Option<&Device>) -> Side {
+pub(super) fn side_of(
+    core: &Core,
+    id: &DeviceId,
+    devices: &[Device],
+    giving: Option<&Device>,
+) -> Side {
     if let Some(device) = devices.iter().find(|device| &device.id == id) {
         return Side {
             id: id.clone(),
@@ -536,7 +541,7 @@ fn through(core: &Core, device: &Device) -> String {
     extension_name(core, device.protocol.as_str())
 }
 
-fn extension_name(core: &Core, protocol: &str) -> String {
+pub(super) fn extension_name(core: &Core, protocol: &str) -> String {
     core.extensions()
         .into_iter()
         .find(|(id, _)| id.as_str() == protocol)
@@ -544,7 +549,7 @@ fn extension_name(core: &Core, protocol: &str) -> String {
         .unwrap_or_else(|| protocol.to_owned())
 }
 
-fn entities_of(core: &Core, device: &DeviceId) -> Vec<Entity> {
+pub(super) fn entities_of(core: &Core, device: &DeviceId) -> Vec<Entity> {
     // whole-home: handing a device over is an owner's
     core.entities()
         .into_iter()
@@ -555,7 +560,7 @@ fn entities_of(core: &Core, device: &DeviceId) -> Vec<Entity> {
 /// What an entity is, for telling which of the other device's stands for it: its kind, what
 /// sort of thing it measures or is, what its readings are (numbers or text, and in what unit),
 /// and whether it's a setting or diagnostic.
-fn what_it_is(entity: &Entity) -> (What, Option<irori_types::EntityCategory>) {
+pub(super) fn what_it_is(entity: &Entity) -> (What, Option<irori_types::EntityCategory>) {
     let capabilities = serde_json::to_value(&entity.capabilities).unwrap_or(Value::Null);
     let text = |field: &str| {
         capabilities
@@ -575,7 +580,7 @@ fn what_it_is(entity: &Entity) -> (What, Option<irori_types::EntityCategory>) {
 }
 
 /// What an entity is, whatever its standing on its device.
-struct What {
+pub(super) struct What {
     kind: EntityKind,
     class: Option<String>,
     value_type: Option<String>,
@@ -584,7 +589,7 @@ struct What {
 
 impl What {
     /// The same for two entities that are the same thing.
-    fn key(&self) -> String {
+    pub(super) fn key(&self) -> String {
         format!(
             "{:?}|{:?}|{:?}|{:?}",
             self.kind, self.class, self.value_type, self.unit
@@ -654,8 +659,8 @@ fn same_name(one: &Name, other: &Name) -> bool {
 }
 
 /// An automation that names the device's entities, as it is now.
-struct Found {
-    uses: Uses,
+pub(super) struct Found {
+    pub(super) uses: Uses,
     flow: Value,
     /// What its engine already finds wrong with it, so a rewrite is only blamed for what's new.
     problems: BTreeSet<String>,
@@ -674,7 +679,7 @@ fn errors(problems: &Value) -> BTreeSet<String> {
 
 /// Every automation that names any of `entities`, with which. Empty when there's no
 /// Automations extension; an error, in words, when there is one that can't be asked.
-async fn automations_using(
+pub(super) async fn automations_using(
     core: &Core,
     entities: &BTreeSet<EntityId>,
 ) -> Result<Vec<Found>, String> {
@@ -769,7 +774,10 @@ async fn wont_check(
 }
 
 /// The doors and windows on the floorplan that say they're open by any of `entities`.
-fn doors_using(plan: &irori_types::Floorplan, entities: &BTreeSet<EntityId>) -> Vec<Uses> {
+pub(super) fn doors_using(
+    plan: &irori_types::Floorplan,
+    entities: &BTreeSet<EntityId>,
+) -> Vec<Uses> {
     let mut named: BTreeSet<EntityId> = BTreeSet::new();
     for level in plan.floors.values() {
         for wall in &level.walls {
@@ -791,7 +799,7 @@ fn doors_using(plan: &irori_types::Floorplan, entities: &BTreeSet<EntityId>) -> 
 }
 
 /// Every helper that names any of `entities`.
-async fn helpers_using(state: &AppState, entities: &BTreeSet<EntityId>) -> Vec<Uses> {
+pub(super) async fn helpers_using(state: &AppState, entities: &BTreeSet<EntityId>) -> Vec<Uses> {
     let file = state.0.config.extension_settings(&helpers()).await;
     let mut using = Vec::new();
     for (table, helpers) in &file {

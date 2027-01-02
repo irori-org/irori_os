@@ -1421,6 +1421,7 @@ mod tests {
             (Method::GET, "/api/history/light.hall", Use),
             (Method::GET, "/api/devices/lamp/activity", Use),
             (Method::GET, "/api/devices/lamp/handover", Run),
+            (Method::GET, "/api/devices/lamp/replacement?to=bulb", Run),
             (Method::GET, "/api/history/sensor.temp/summary", Use),
             (Method::GET, "/api/recorder", Whole),
             // The networks reach every room, and name what's in each.
