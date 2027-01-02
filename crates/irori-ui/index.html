@@ -98,6 +98,10 @@
     /* Jumps within a page glide there — with motion on. */
     html { scroll-behavior: smooth; }
     html[data-motion="off"] { scroll-behavior: auto; }
+    /* A page that grows past the window (a group unrolled) gains a scrollbar, and where those
+       take room the whole page jumped aside for it. So it is always there, except on a wall
+       tablet, whose dashboards fill the screen. */
+    html:not(.kiosk) { overflow-y: scroll; }
     @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
 
     /* Motion off: when the system asks for less motion, or Settings says so. Nothing moves, and
@@ -433,6 +437,7 @@
     .list-bar-label { color: var(--muted); font: .65rem var(--mono); letter-spacing: .08em;
                       text-transform: uppercase; }
     .list-bar .switcher button { padding: .25rem .65rem; font-size: .8rem; }
+    .list-bar .fold-all { margin-left: auto; }
     .table-scroll { overflow-x: auto; margin-bottom: 1.5rem; border: 1px solid var(--line);
                     border-radius: .5rem; background: var(--card); }
     .grouped .fold-head { background: var(--sunk); }

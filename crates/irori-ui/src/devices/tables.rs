@@ -52,6 +52,8 @@ pub fn DeviceTable(filter: RwSignal<String>) -> impl IntoView {
         let sections = live.home.with(|home| grouping::devices(home, &needle, by));
         (by, !needle.trim().is_empty(), sections)
     });
+    let groups =
+        Memo::new(move |_| drawn.with(|(_, filtering, sections)| foldable(*filtering, sections)));
     let any = Memo::new(move |_| live.home.with(|home| !home.devices.is_empty()));
     // A phone's rows say what each device is doing and switch it, in place of its make, model
     // and counts, which have no room there.
@@ -66,6 +68,7 @@ pub fn DeviceTable(filter: RwSignal<String>) -> impl IntoView {
                 by.into(),
                 move |picked| regroup(move || by.set(picked)),
             )}
+            {fold_all(groups, folded)}
         </div>
         {move || {
             let (by, filtering, sections) = drawn.get();
@@ -238,6 +241,8 @@ pub fn EntityTable(filter: RwSignal<String>) -> impl IntoView {
         let sections = live.home.with(|home| grouping::entities(home, &needle, by));
         (by, !needle.trim().is_empty(), sections)
     });
+    let groups =
+        Memo::new(move |_| drawn.with(|(_, filtering, sections)| foldable(*filtering, sections)));
     let any = Memo::new(move |_| live.home.with(|home| !home.entities.is_empty()));
 
     view! {
@@ -249,6 +254,7 @@ pub fn EntityTable(filter: RwSignal<String>) -> impl IntoView {
                 by.into(),
                 move |picked| regroup(move || by.set(picked)),
             )}
+            {fold_all(groups, folded)}
         </div>
         {move || {
             let (by, filtering, sections) = drawn.get();
@@ -554,6 +560,35 @@ pub fn HelperTable(filter: RwSignal<String>) -> impl IntoView {
             }
             .into_any()
         }}
+    }
+}
+
+/// The groups one button folds and opens together. None while filtering, when every group is open
+/// whatever was folded, and none for a lone group, whose heading does the same.
+fn foldable<Row>(filtering: bool, sections: &[Section<Row>]) -> Vec<String> {
+    if filtering || sections.len() < 2 {
+        return Vec::new();
+    }
+    sections.iter().map(|section| section.key.clone()).collect()
+}
+
+/// Folds every group of the list, or opens them all once none is open.
+fn fold_all(groups: Memo<Vec<String>>, folded: RwSignal<BTreeSet<String>>) -> impl IntoView {
+    let any_open = Memo::new(move |_| {
+        groups.with(|groups| folded.with(|folded| grouping::any_open(groups, folded)))
+    });
+    view! {
+        <button
+            type="button"
+            class="quiet-button fold-all"
+            hidden=move || groups.with(Vec::is_empty)
+            on:click=move |_| {
+                let groups = groups.get_untracked();
+                folded.update(|folded| grouping::fold_or_open(&groups, folded));
+            }
+        >
+            {move || if any_open.get() { "Collapse all" } else { "Expand all" }}
+        </button>
     }
 }
 

@@ -461,6 +461,21 @@ fn kind_label(kind: EntityKind) -> &'static str {
     }
 }
 
+/// Whether any of these groups is open.
+pub fn any_open(groups: &[String], folded: &std::collections::BTreeSet<String>) -> bool {
+    groups.iter().any(|key| !folded.contains(key))
+}
+
+/// Folds all of these groups if any is open, and opens them all if none is. What is folded in
+/// another grouping stays as it is.
+pub fn fold_or_open(groups: &[String], folded: &mut std::collections::BTreeSet<String>) {
+    if any_open(groups, folded) {
+        folded.extend(groups.iter().cloned());
+    } else {
+        folded.retain(|key| !groups.contains(key));
+    }
+}
+
 /// The folded groups as they were saved. Keys from before groups could be anything but
 /// protocols have no grouping in front; they were protocols.
 pub fn folded_from(saved: &str) -> std::collections::BTreeSet<String> {
@@ -629,5 +644,18 @@ mod tests {
             folded.into_iter().collect::<Vec<_>>(),
             ["area:hall", "make:ikea", "protocol:zigbee"]
         );
+    }
+
+    /// One button folds what is on show, then opens it again, and leaves other groupings alone.
+    #[test]
+    fn all_groups_fold_and_open_together() {
+        let groups = ["protocol:demo".to_owned(), "protocol:matter".to_owned()];
+        let mut folded = folded_from("area:kitchen,protocol:demo");
+        assert!(any_open(&groups, &folded));
+        fold_or_open(&groups, &mut folded);
+        assert!(!any_open(&groups, &folded));
+        assert_eq!(folded.len(), 3);
+        fold_or_open(&groups, &mut folded);
+        assert_eq!(folded, folded_from("area:kitchen"));
     }
 }
