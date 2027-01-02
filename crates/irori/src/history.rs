@@ -219,6 +219,18 @@ impl History {
         off_the_runtime(move || recorder.summaries(&entity_id, since))
     }
 
+    /// How much each of these counters changed in each hour of `[since, until)`
+    /// ([`irori_recorder::Recorder::counted`]).
+    pub fn counted(
+        &self,
+        entities: Vec<EntityId>,
+        since: Timestamp,
+        until: Timestamp,
+    ) -> Vec<Vec<(Timestamp, f64)>> {
+        let recorder = self.recorder.clone();
+        off_the_runtime(move || recorder.counted(entities, since, until))
+    }
+
     /// Keeps hourly summaries a bridge kept from before Irori as this entity's own, and says how
     /// many were added. See [`irori_recorder::Recorder::keep_hours`].
     pub fn keep_hours(

@@ -45,6 +45,7 @@ mod people;
 mod phones;
 mod setup_code;
 mod terminal;
+mod totals;
 
 /// The setup code's file in the data directory, which a backup leaves out.
 pub const SETUP_CODE_FILE: &str = setup_code::FILE;
@@ -276,6 +277,7 @@ pub fn router(state: AppState) -> Router {
             ),
         )
         .route("/api/devices/{id}/activity", get(device_activity::list))
+        .route("/api/history/totals", get(totals::totals))
         .route("/api/history/{entity_id}/summary", get(entity_summary))
         .route("/api/history/{entity_id}", get(entity_history))
         .route("/api/recorder", get(recorder_settings).put(set_recorder))
@@ -5823,6 +5825,37 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         let summary: serde_json::Value = serde_json::from_slice(&bytes)?;
         assert!(summary["points"].is_array(), "{summary}");
+
+        // Totals: counters only, by name, and only so many periods.
+        for (query, status, said) in [
+            (
+                "entities=sensor.living_room_climate_sensor_temperature&since=2026-01-01T00:00:00Z&until=2026-01-02T00:00:00Z",
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "`sensor.living_room_climate_sensor_temperature` is not a counter",
+            ),
+            (
+                "entities=sensor.nowhere&since=2026-01-01T00:00:00Z&until=2026-01-02T00:00:00Z",
+                StatusCode::NOT_FOUND,
+                "there is no entity `sensor.nowhere`",
+            ),
+            (
+                "since=2026-01-01T00:00:00Z&until=2026-01-02T00:00:00Z",
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "name the counters",
+            ),
+            (
+                "entities=sensor.nowhere&since=2026-01-01T00:00:00Z",
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "give `until`",
+            ),
+        ] {
+            let (got, bytes) = server
+                .send(Request::get(format!("/api/history/totals?{query}")).body(Body::empty())?)
+                .await?;
+            let body = String::from_utf8_lossy(&bytes).into_owned();
+            assert_eq!(got, status, "{query}: {body}");
+            assert!(body.contains(said), "{query}: {body}");
+        }
 
         host.shutdown().await;
         Ok(())
@@ -18218,6 +18251,7 @@ echo '{"type":"state_report","report":{"unique_id":"address","state":{"kind":"se
         ("GET", "/api/devices", Filtered),
         ("GET", "/api/entities", Filtered),
         ("GET", "/api/states", Filtered),
+        ("GET", "/api/history/totals", Hidden),
         ("GET", "/api/history/{entity_id}/summary", Hidden),
         ("GET", "/api/history/{entity_id}", Hidden),
         ("GET", "/api/devices/{id}/activity", Hidden),
@@ -18846,6 +18880,10 @@ echo '{"type":"state_report","report":{"unique_id":"address","state":{"kind":"se
             (
                 "GET",
                 "/api/history/{entity_id}/summary?since=2020-01-01T00:00:00Z",
+            ),
+            (
+                "GET",
+                "/api/history/totals?entities={entity_id}&since=2020-01-01T00:00:00Z&until=2020-01-02T00:00:00Z",
             ),
             ("GET", "/api/entities/{entity_id}/picture"),
         ] {
