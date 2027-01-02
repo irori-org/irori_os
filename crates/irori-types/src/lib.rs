@@ -48,7 +48,7 @@ pub use extension::{
     HostPath, IotClass, LicenseExpression, MAX_ACTION_ANSWER_SECONDS, MAX_ACTION_INPUT,
     MAX_ACTION_WAYS, MAX_CALL_ANSWER_SECONDS, MAX_WAY_FIELDS, MAX_WAY_SETTINGS, NetworkHost,
     PackagePath, Permissions, ProtocolAction, ProtocolContribution, ReservedContribution,
-    RunCommand, SerialPath, SourceUrl, Version,
+    RunCommand, SerialPath, SourceUrl, Version, WithoutSignIn,
 };
 pub use floorplan::{
     Floorplan, Glyph, Hinge, Level, Marked, Opening, OpeningKind, PlacedArea, PlacedDevice,

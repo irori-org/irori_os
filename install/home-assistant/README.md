@@ -17,6 +17,9 @@ Home Assistant's app store. This repository isn't that one.
      DOCS.md
    ```
 
+   In the copy, set `version` in `irori/config.yaml` to the newest release, such as `1.10.0`.
+   Here it is a placeholder, `0.0.0`, which no image has.
+
 3. Check that the image can be pulled without signing in. The `irori` package under the
    `irori-org` organization on ghcr.io is already public. Home Assistant can't pull a private
    image.
@@ -30,6 +33,8 @@ address is `1.9.1`. **After** the workflow has published a version, set `version
 repository's `irori/config.yaml` to that version and push. Home Assistant then offers the
 update. If you change it before the image exists, users are offered an update that can't be
 downloaded.
+
+This step is done by hand: the release workflow can't write to another repository.
 
 ## Not yet
 

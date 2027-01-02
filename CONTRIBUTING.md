@@ -83,6 +83,17 @@ with `bash -n`, and in a job of its own formats, lints, tests and builds the web
 (`cargo xtask ui`) and checks its download size against a budget. That job needs `trunk`, which
 the Pi container doesn't carry, so run `cargo xtask ui` on the host after changing the UI.
 
+If you changed `irori-types`, `irori-protocol` or how packages are installed, check that an
+extension from another repository still works. CI does this as well:
+
+```sh
+export IRORI_SOURCE="$PWD"                                # build it against this checkout
+templates/extension/scripts/cargo.sh test
+templates/extension/scripts/package.sh                    # writes templates/extension/dist/
+cargo build -p irori
+templates/extension/scripts/smoke.sh target/debug/irori templates/extension/dist/*.tar.gz
+```
+
 If you changed `irori-types` or `irori-protocol`, which extensions outside this repository build
 against, run these too. CI runs both in a job of its own:
 
@@ -126,6 +137,21 @@ Zigbee2MQTT:
 The extension's tests fail if the lockfile is for another version, or if a package in it has no
 checksum. To change the version of pnpm itself, run `corepack use pnpm@<version>` in the folder.
 
+### The install files
+
+The version in the install files needs no change after a release. The release workflow adds a
+`compose.yaml` that names the new image to each release, and the docs link to the newest one. The
+file in this repository says `latest`. If the workflow's `image` or `compose` job fails, run it
+again: until then the newest release has no `compose.yaml` and the docs' download fails. Once the
+image exists, you can also add the file by hand:
+
+```sh
+GH_REPO=irori-org/irori_os .github/scripts/attach-compose.sh v1.10.0
+```
+
+The Home Assistant app's version is set by hand, in the app's own repository
+([install/home-assistant/README.md](install/home-assistant/README.md)).
+
 ### The extension crates' version
 
 `irori-types` and `irori-protocol` share one version, separate from Irori's. If
@@ -136,7 +162,8 @@ checksum. To change the version of pnpm itself, run `corepack use pnpm@<version>
    version is published.
 2. Add a section and, for a new middle number, a row to
    [crates/CHANGELOG.md](crates/CHANGELOG.md), and set the same Irori requirement and crate
-   version in `fixtures/outside-extension/`.
+   version in `fixtures/outside-extension/`. Set the crate version in
+   `templates/extension/Cargo.toml` as well: its CI job fails until the two agree.
 3. Run `cargo check` in the workspace, `crates/irori-ui`, `crates/irori-ui-kit`,
    `extensions/automations/app` and `demo/rules`, so each `Cargo.lock` has the new version.
 
@@ -145,21 +172,55 @@ extension, such as a renamed JSON field; the fixtures and
 [docs/specs/protocols.md](docs/specs/protocols.md) cover that. It also does not see that an addition
 needs a newer Irori than the changelog's row says. That raises the middle number too.
 
-The crates go to [crates.io](https://crates.io). Nothing is published yet. A maintainer publishes a
-version by hand. A new middle number is published from the tag of the Irori release its changelog
-row starts at, not from `main`, which may already have changes that release doesn't know:
+### Publishing the crates
 
-```sh
-git switch --detach v1.10.0   # the release the row starts at
-cargo publish -p irori-types -p irori-protocol --dry-run   # then again without --dry-run
-```
+The crates go to [crates.io](https://crates.io). Publishing can't be undone: a version there can be
+withdrawn from new use, not replaced.
 
-From then on CI compares every change with that version. Afterwards, take "(not yet published)" out
-of the version's title in the changelog on `main`. Publish before raising
-`crates/irori-types/next-release`: until crates.io has the version, `check-crates` requires its new
-row to start at the release in that file.
+When Irori is released and the crates have a version crates.io doesn't, the release workflow checks
+it and then waits. A reviewer approves it on the workflow run's page: **Review deployments** →
+`crates-io` → **Approve and deploy**. Pre-releases of Irori never publish the crates.
 
-Publishing can't be undone: a version on crates.io can be withdrawn from new use, not replaced.
+- Approve before raising `crates/irori-types/next-release`: until crates.io has a new middle number,
+  `check-crates` requires its changelog row to start at the release in that file.
+- Afterwards, take "(not yet published)" out of the version's title in the changelog on `main`. From
+  then on CI compares every change with that version.
+- The run stays open while it waits, and GitHub can't run its other failed jobs again until it ends.
+  A rejected publish marks the run as failed; the Irori release is not affected.
+- If publishing fails partway, run the failed job again. It publishes only what is missing.
+
+#### Setting it up (once)
+
+crates.io accepts a crate's first version only from a person, so until this is done the workflow
+skips the crates with a warning. Keep this order: a publisher registered before the environment has
+reviewers could publish without approval.
+
+1. Sign in to crates.io, confirm your email address, and make an
+   [API token](https://crates.io/settings/tokens) that expires in a day, with the scope
+   `publish-new`. Publish 0.1.0 from the release its changelog row starts at:
+
+   ```sh
+   git switch --detach v1.10.0
+   cargo publish --locked -p irori-types -p irori-protocol --dry-run
+   cargo login      # paste the token
+   cargo publish --locked -p irori-types -p irori-protocol
+   cargo logout
+   ```
+
+   Revoke the token on crates.io. Add a second owner to both crates, so one lost account doesn't
+   lock them.
+2. On GitHub, in the repository's Settings → Environments, make the environment `crates-io`:
+   - **Required reviewers**: who may approve. Leave "Prevent self-review" off if the person who
+     pushes the tag may also approve.
+   - **Deployment branches and tags**: "Selected branches and tags", with one rule for the tag
+     `v*`.
+   - Turn off "Allow administrators to bypass configured protection rules".
+3. On crates.io, for **each** of the two crates: Settings → Trusted Publishing → Add → GitHub, with
+   owner `irori-org`, repository `irori_os`, workflow `release.yml` and environment `crates-io`.
+   Then turn on "Require trusted publishing for all new versions".
+4. Take "(not yet published)" out of the changelog, and only then raise `next-release`.
+
+### Keep the checks
 
 Never weaken a check to make a change pass:
 
@@ -186,12 +247,45 @@ crates/        irori-types, irori-core, irori-protocol, irori-rules, irori-recor
 extensions/    first-party extensions: automations, demo, and protocols/{airgradient, bambu,
                cast, cloudflared, echonet, ecoflow, esphome, eufy, forecast_solar, homeassistant,
                matter, met_no, mqtt, onvif, petkit, switchbot, tesla, tplink, tuya, zigbee}
+templates/     templates/extension: a complete extension for authors elsewhere to copy, outside the
+               workspace, with its own CI and release workflows
 android/       the Android app: Irori's page full screen, at home and away (Kotlin, its own build)
 demo/          the web UI with its server faked in the browser (`cargo xtask demo`)
 return-page/   the page at my.irori-os.com that sends a person back to their Irori after a vendor's sign-in
 extras/        irori-assist (providers and prompts; the control plane is in the default build, weights are not)
 xtask/         repository automation (`cargo xtask …`)
 ```
+
+## Listing an extension from another author
+
+[extensions/community.toml](extensions/community.toml) lists extensions that are not official, for
+the Extensions page to show. **The review is the protection:** Irori does not limit an extension to
+the access it declares, so an extension can do anything Irori can.
+
+Irori reads the list from `main`. A merged change is in use within a day, and a package is never
+installed without checking the current list first.
+
+A pull request adds or changes one entry and nothing else. The fields are in
+[docs/specs/extensions.md](docs/specs/extensions.md) §3.1. To try the entry first, start Irori with
+`IRORI_COMMUNITY_LIST=<your file>`. The reviewer checks that:
+
+- the repository is public, holds the source of this version, and has the licence the entry says;
+- the code of this version does what its description says, and nothing harmful, and the libraries it
+  uses are known ones. A new version needs a new review, of what changed since the last one;
+- the packages are on the releases page and are built from that source by a public build, and each
+  SHA-256 and size is that package's;
+- `permissions` is the whole `[permissions]` table of the manifest, with every field of it (`api`,
+  `lan`, `bluetooth`, `network`, `serial`, `host_fs`, `host_shell`, `expose`), and the extension
+  needs each one for what it does. `$CONFIG` in `host_fs` includes the saved passwords;
+- `without_sign_in` has the `webhook` and the `public_file` of the manifest's
+  `[[contributes.protocol]]`, if it has them, and the code checks the token of every webhook message;
+- the id and the name are not those of an official extension or of a part of Irori, or easy to mistake
+  for one;
+- the person who opened the pull request is the author, or has the author's agreement.
+
+A review can miss a bug or a harmful library, and the page tells people to install only extensions
+whose author they trust. An entry whose extension turns out to be harmful, or is no longer available,
+is removed. That stops new installs. It does not uninstall the extension from a home that has it.
 
 ## AI-assisted work
 

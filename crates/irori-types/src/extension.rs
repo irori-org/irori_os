@@ -109,6 +109,15 @@ impl ExtensionManifest {
             })
     }
 
+    /// What it opens to people who have not signed in.
+    pub fn without_sign_in(&self) -> WithoutSignIn {
+        let protocols = &self.contributes.protocol;
+        WithoutSignIn {
+            webhook: protocols.iter().any(|protocol| protocol.webhook),
+            public_file: protocols.iter().find_map(|p| p.public_file.clone()),
+        }
+    }
+
     /// Whether it contributes an automation engine.
     pub fn is_engine(&self) -> bool {
         !self.contributes.automation.is_empty()
@@ -433,6 +442,67 @@ fn public_file_name(name: &str) -> bool {
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
         })
+}
+
+/// What an extension opens to people who have not signed in. It is declared with the protocol and
+/// not under `[permissions]`, and a person has to read it before they install the extension too.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WithoutSignIn {
+    /// As [`ProtocolContribution::webhook`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub webhook: bool,
+    /// As [`ProtocolContribution::public_file`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_file: Option<String>,
+}
+
+impl WithoutSignIn {
+    pub fn validate(&self) -> Result<(), InvariantError> {
+        match &self.public_file {
+            Some(name) if !public_file_name(name) => Err(InvariantError(format!(
+                "public_file `{name}` is not a file name of letters, digits, `-`, `_` and single dots"
+            ))),
+            _ => Ok(()),
+        }
+    }
+
+    /// A sentence for each thing it opens, for a person to read before they approve it.
+    pub fn in_words(&self) -> Vec<String> {
+        // Every field by name, so one added later can't be left out here.
+        let Self {
+            webhook,
+            public_file,
+        } = self;
+        let webhook = webhook.then(|| {
+            "It can receive messages at a secret web address, without a sign-in. If Irori can be \
+             reached from the internet, so can this address."
+                .to_owned()
+        });
+        let file = public_file.as_ref().map(|name| {
+            format!(
+                "It publishes a file at /.well-known/appspecific/{name}. Anyone who can reach \
+                 Irori can read it."
+            )
+        });
+        webhook.into_iter().chain(file).collect()
+    }
+
+    /// What this opens that `reviewed` doesn't, in words.
+    pub fn beyond(&self, reviewed: &Self) -> Vec<String> {
+        // Every field by name, so one added later can't be left out here.
+        let Self {
+            webhook,
+            public_file,
+        } = self;
+        Self {
+            webhook: *webhook && !reviewed.webhook,
+            public_file: public_file
+                .clone()
+                .filter(|_| *public_file != reviewed.public_file),
+        }
+        .in_words()
+    }
 }
 
 /// The longest a protocol may say its service calls take. A person pressed something and waits
@@ -822,7 +892,105 @@ impl Permissions {
         self.host_shell || self.host_fs.iter().any(|p| !p.is_irori_folder())
     }
 
-    fn validate(&self) -> Result<(), InvariantError> {
+    /// Every permission, a line each, for a person to read before they approve it.
+    pub fn in_words(&self) -> Vec<String> {
+        // Every field by name, so a permission added later can't be left out here.
+        let Permissions {
+            api,
+            lan,
+            bluetooth,
+            network,
+            serial,
+            host_fs,
+            host_shell,
+            expose,
+        } = self;
+        fn list<T: ToString>(items: &[T]) -> String {
+            let items: Vec<String> = items.iter().map(ToString::to_string).collect();
+            items.join(", ")
+        }
+        let mut lines = Vec::new();
+        let mut asks = |asked: bool, line: String| {
+            if asked {
+                lines.push(line);
+            }
+        };
+        asks(*host_shell, "running commands on this machine".into());
+        asks(
+            !host_fs.is_empty(),
+            format!("files and folders: {}", list(host_fs)),
+        );
+        // What is in the whole folder. A path inside one says for itself what it is.
+        let whole = |folder: &str| host_fs.iter().any(|path| path.as_str() == folder);
+        asks(
+            whole("$CONFIG"),
+            "Irori's settings and saved passwords, which are in $CONFIG".into(),
+        );
+        asks(
+            whole("$DATA"),
+            "Irori's history and its extensions' data, which are in $DATA".into(),
+        );
+        asks(
+            *expose,
+            "Irori itself, to make it reachable from the internet".into(),
+        );
+        asks(*lan, "devices on the local network".into());
+        asks(*bluetooth, "Bluetooth devices near this machine".into());
+        asks(
+            !network.is_empty(),
+            format!("the internet: {}", list(network)),
+        );
+        asks(
+            !serial.is_empty(),
+            format!("serial or USB devices: {}", list(serial)),
+        );
+        for scope in api {
+            asks(
+                true,
+                match scope {
+                    ApiScope::RegistryRead => "the list of every device, entity and room",
+                    ApiScope::StatesRead => "the current state of every entity",
+                    ApiScope::EventsRead => "every event in the home, as it happens",
+                    ApiScope::ServicesCall => "control of every device in the home",
+                    ApiScope::HistoryRead => "the history of every entity",
+                }
+                .into(),
+            );
+        }
+        lines
+    }
+
+    /// What this asks for that `reviewed` doesn't have, in words.
+    pub fn beyond(&self, reviewed: &Self) -> Vec<String> {
+        // Every field by name, so a permission added later can't be left out here.
+        let Self {
+            api,
+            lan,
+            bluetooth,
+            network,
+            serial,
+            host_fs,
+            host_shell,
+            expose,
+        } = self;
+        fn added<T: PartialEq + Clone>(asked: &[T], reviewed: &[T]) -> Vec<T> {
+            let new = asked.iter().filter(|item| !reviewed.contains(item));
+            new.cloned().collect()
+        }
+        Self {
+            api: added(api, &reviewed.api),
+            lan: *lan && !reviewed.lan,
+            bluetooth: *bluetooth && !reviewed.bluetooth,
+            network: added(network, &reviewed.network),
+            serial: added(serial, &reviewed.serial),
+            host_fs: added(host_fs, &reviewed.host_fs),
+            host_shell: *host_shell && !reviewed.host_shell,
+            expose: *expose && !reviewed.expose,
+        }
+        .in_words()
+    }
+
+    pub fn validate(&self) -> Result<(), InvariantError> {
         no_duplicates("permissions.api", &self.api)?;
         no_duplicates("permissions.network", &self.network)?;
         no_duplicates("permissions.serial", &self.serial)?;

@@ -16,7 +16,8 @@ const USAGE: &str = "usage: cargo xtask <command>
 commands:
   check-deps        enforce the crate dependency rules (ROADMAP §2.1)
   check-crates      build an extension outside the workspace against irori-types and irori-protocol
-                    as they would be published, and check their version and changelog
+                    as they would be published, and check their version and changelog, for
+                    the next Irori release or the one named (--release <version>)
   check-crate-changes  check neither breaks its published interface without a new version
                     (needs cargo-semver-checks)
   check-docs        check the documented default features against the binary's manifest
@@ -35,7 +36,11 @@ fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("check-deps") => deps::run(),
-        Some("check-crates") => crates::check(),
+        Some("check-crates") => match &args[1..] {
+            [] => crates::check(None),
+            [flag, release] if flag == "--release" => crates::check(Some(release)),
+            other => bail!("unexpected arguments to `check-crates`: {other:?}\n\n{USAGE}"),
+        },
         Some("check-crate-changes") => crates::check_changes(),
         Some("check-docs") => docs::run(),
         Some("ui") => ui::run(),

@@ -27,7 +27,7 @@ data/           irori.db, extension-data/, tls/ and any other state
 
 **Left out:** `ollama*` (models are gigabytes), `extensions/` (installed packages are built for
 one CPU and fetched again; `manifest.json` lists their ids and versions, and a restore says so when one comes back older),
-`extension-index.json` (downloaded again), `cli.url`, logs and pids, the
+`extension-index.json` and `community-list.toml` (downloaded again), `cli.url`, logs and pids, the
 `-wal` and `-shm` files, the backup directory itself, and dot-entries (`.git`) at the top of
 `config/` and `data/`: the config directory is meant to be kept in git, and that history is
 the person's, not Irori's.
