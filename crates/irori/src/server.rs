@@ -6383,10 +6383,15 @@ mod tests {
         assert!(status.is_success(), "{status} {body}");
         let (_, list) = ask("GET", "/api/dashboards", none.clone()).await?;
         assert_eq!(list[0]["settings"]["prices"], prices, "{list}");
+        let before = list[0]["src"].clone();
         let (status, body) = save(serde_json::json!({"prices": null, "solar": null})).await?;
         assert!(status.is_success(), "{status} {body}");
         let (_, list) = ask("GET", "/api/dashboards", none.clone()).await?;
         assert_eq!(list[0]["settings"], serde_json::json!({}), "{list}");
+        assert_ne!(
+            list[0]["src"], before,
+            "a frame that shows it loads it again only at another address"
+        );
         assert_eq!(list[0]["entities"], serde_json::json!([]));
         let src = list[0]["src"].as_str().unwrap_or_default().to_owned();
         let (status, page) = ask("GET", &src, none.clone()).await?;

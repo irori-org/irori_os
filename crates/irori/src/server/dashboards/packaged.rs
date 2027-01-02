@@ -117,6 +117,18 @@ pub fn one(core: &Core, packages: &FsPath, config: &FsPath, id: &DashboardId) ->
 }
 
 impl Packaged {
+    /// A number that is another one after an update of the extension or a change of what its page
+    /// reads of its settings.
+    pub fn edition(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+        let mut hasher = DefaultHasher::new();
+        self.version.to_string().hash(&mut hasher);
+        Value::Object(self.settings.clone())
+            .to_string()
+            .hash(&mut hasher);
+        hasher.finish()
+    }
+
     /// Its description and its page's files, to read.
     pub fn whole(&self) -> Option<Saved> {
         let mut files = BTreeMap::new();

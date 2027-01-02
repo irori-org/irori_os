@@ -97,9 +97,11 @@ function choose() {
       (found.problem === "gone" ? gone : units).push(settings[name]);
     }
   }
-  if (gone.length) {
+  if (gone.length && !maySet) {
+    notices.push("This dashboard needs sensors that are not in your rooms, so it cannot show the totals.");
+  } else if (gone.length) {
     notices.push(
-      `You cannot see ${list(gone.map((id) => `"${id}"`))}. ${gone.length === 1 ? "It is" : "They are"} not in Irori any more, or not in your rooms. The totals need ${gone.length === 1 ? "it" : "them"}, so they are not shown.`,
+      `${list(gone.map((id) => `"${id}"`))} ${gone.length === 1 ? "is" : "are"} not in Irori any more. The totals need ${gone.length === 1 ? "it" : "them"}, so they are not shown. ${where}`,
     );
   }
   if (units.length) notices.push(`${list(units.map((id) => `"${named(id)}"`))} does not count in Wh, kWh or MWh. ${where}`);
@@ -135,8 +137,13 @@ function choose() {
     if (loads.filter((other) => other.name === load.name).length > 1) load.label = named(load.id);
   }
   for (const load of loads) load.name = load.label ?? load.name;
-  if (hidden.length) {
-    notices.push(`${list(hidden.map((id) => `"${id}"`))} cannot be read, or not in Wh, kWh or MWh. Its energy is part of "Not measured".`);
+  // Somebody who sees none of them has no "What used it" either, so there is nothing to explain.
+  if (hidden.length && !blocked && (maySet || loads.length)) {
+    notices.push(
+      maySet
+        ? `${list(hidden.map((id) => `"${id}"`))} ${hidden.length === 1 ? "is" : "are"} not in Irori any more, or ${hidden.length === 1 ? "does" : "do"} not count in Wh, kWh or MWh. That energy is part of "Not measured".`
+        : `Some appliances are not in your rooms. Their energy is part of "Not measured".`,
+    );
   }
   prices = settings.prices || [];
   return { notices, blocked };
@@ -331,7 +338,8 @@ function drawNow() {
   const chosen = wanted.filter(([, id]) => id);
   const lacking = wanted.filter(([, id, needed]) => needed && !id).map(([name]) => name);
   // Nobody chose any: an owner is told once, and everybody else sees no empty card.
-  $("now").hidden = !chosen.length && !maySet;
+  // Nor one for sensors outside their rooms.
+  $("now").hidden = !maySet && (!chosen.length || chosen.some(([name, id]) => name !== "car" && !entity(id)));
   if ($("now").hidden) return;
   const say = (text) => {
     $("now-say").hidden = !text;
@@ -634,7 +642,7 @@ async function drawTotals() {
     ["kWh", ...cells.map(([name]) => name), ...(prices.length ? ["Net cost"] : []), "Hours with data"],
     groups.filter((x) => x.any).map(({ name, t }) => [
       name, ...cells.map(([, part]) => (t.ok ? num(t[part]) : "–")),
-      ...(prices.length ? [money(t.cost - t.income)] : []), `${t.known} of ${t.hours}`,
+      ...(prices.length ? [t.known ? money(t.cost - t.income) : "–"] : []), `${t.known} of ${t.hours}`,
     ]),
   );
   drawLoads(rows, at);

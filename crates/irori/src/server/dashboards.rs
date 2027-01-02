@@ -572,11 +572,12 @@ async fn list(
         .collect();
     for packaged in packaged::all(&state.0.core, state.0.host.packages_dir(), &config) {
         if may_open(&who, &packaged.dashboard) {
-            // With its version, so an update of the extension loads the page again.
+            // Another address when the extension is updated or its settings change: a frame that
+            // shows the page loads it again only when its address is another one.
             let src = format!(
-                "/boards/{}/?v={}",
+                "/boards/{}/?v={:x}",
                 boards.key_for(&packaged.id),
-                packaged.version
+                packaged.edition()
             );
             let mut entry = Entry::of(packaged.id, packaged.dashboard, 0, src, who.owner);
             entry.extension = Some(packaged.extension);

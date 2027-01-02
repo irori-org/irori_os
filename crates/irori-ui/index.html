@@ -703,12 +703,14 @@
     .settings-list { display: flex; flex-direction: column; gap: .4rem; }
     .settings-list-row { display: flex; gap: .4rem; align-items: center; }
     .settings-list-row select { flex: 1; }
-    .settings-list-row button, .settings-row > button { flex: none; }
+    .settings-list-row button { flex: none; }
+    .settings-row > button { justify-self: start; }
     /* Rows of a few short fields each. They wrap where there is no room for all of them. */
     .settings-rows { display: flex; flex-direction: column; gap: .5rem; align-items: stretch; }
-    .settings-row { display: flex; flex-wrap: wrap; gap: .4rem; align-items: flex-end;
+    .settings-row { display: grid; grid-template-columns: repeat(auto-fill, minmax(6.5rem, 1fr));
+                    gap: .4rem; align-items: end;
                     padding-bottom: .5rem; border-bottom: 1px solid var(--line); }
-    .settings-cell { display: flex; flex-direction: column; gap: .15rem; flex: 1 1 6.5rem;
+    .settings-cell { display: flex; flex-direction: column; gap: .15rem;
                      min-width: 0; }
     .settings-cell > span { color: var(--muted); font-size: .78rem; }
     .settings-cell :is(input, select) { width: 100%; box-sizing: border-box; }
@@ -2339,7 +2341,10 @@
       box-shadow: 0 6px 18px rgba(0,0,0,.25); }
     /* A dashboard that comes with an extension has no chat, so its two buttons are above it. */
     .studio-from-extension { display: flex; justify-content: flex-end; gap: .4rem;
-                             padding: 0 1.5rem .5rem; }
+                             padding: 1rem 1.5rem 0; }
+    /* They and the frame are as tall as the screen together, so the page scrolls in the frame
+       only, and the buttons stay. */
+    .studio-stage:has(> .studio-from-extension) .app-frame { min-height: 0; }
     .studio-from-extension a { text-decoration: none; }
     .studio-intro h1 { margin: 0; font-size: 1.35rem; margin-right: auto; }
     .studio-glyph, .dashboard-glyph { display: inline-grid; place-items: center; width: 2rem;

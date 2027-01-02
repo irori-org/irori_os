@@ -6,10 +6,7 @@
     "grid_import_energy": {
       "title": "Energy from the grid",
       "description": "A sensor that counts the energy imported, in Wh, kWh or MWh. The dashboard needs this one. Use one device for the grid, solar and battery if it measures all three. Home use is calculated from them, so values read at different times can show false peaks.",
-      "type": [
-        "string",
-        "null"
-      ],
+      "type": "string",
       "format": "entity",
       "x-irori-entity": {
         "kind": "sensor",
@@ -34,10 +31,7 @@
     "grid_export_energy": {
       "title": "Energy to the grid",
       "description": "Needed with solar. Without it, all solar counts as used at home.",
-      "type": [
-        "string",
-        "null"
-      ],
+      "type": "string",
       "format": "entity",
       "x-irori-entity": {
         "kind": "sensor",
@@ -62,10 +56,7 @@
     "solar_energy": {
       "title": "Solar energy",
       "description": "The energy the solar panels made.",
-      "type": [
-        "string",
-        "null"
-      ],
+      "type": "string",
       "format": "entity",
       "x-irori-entity": {
         "kind": "sensor",
@@ -88,10 +79,7 @@
     "battery_charged_energy": {
       "title": "Energy into the home battery",
       "description": "Choose both battery sensors, or neither.",
-      "type": [
-        "string",
-        "null"
-      ],
+      "type": "string",
       "format": "entity",
       "x-irori-entity": {
         "kind": "sensor",
@@ -114,10 +102,7 @@
     "battery_discharged_energy": {
       "title": "Energy out of the home battery",
       "description": "Choose both battery sensors, or neither.",
-      "type": [
-        "string",
-        "null"
-      ],
+      "type": "string",
       "format": "entity",
       "x-irori-entity": {
         "kind": "sensor",
@@ -139,10 +124,7 @@
     "car_energy": {
       "title": "Car charging",
       "description": "The energy used to charge a car at home. Use the charger's meter: a car's own sensor can also count charging in other places.",
-      "type": [
-        "string",
-        "null"
-      ],
+      "type": "string",
       "format": "entity",
       "x-irori-entity": {
         "kind": "sensor",
@@ -188,10 +170,7 @@
     "currency": {
       "title": "Currency",
       "description": "A currency code of three letters, such as JPY, EUR or USD.",
-      "type": [
-        "string",
-        "null"
-      ],
+      "type": "string",
       "pattern": "^[A-Za-z]{3}$",
       "maxLength": 3,
       "examples": [
@@ -214,10 +193,7 @@
     },
     "solar_power": {
       "title": "Solar power",
-      "type": [
-        "string",
-        "null"
-      ],
+      "type": "string",
       "format": "entity",
       "x-irori-entity": {
         "kind": "sensor",
@@ -236,10 +212,7 @@
     "grid_power": {
       "title": "Grid power",
       "description": "Positive while importing from the grid.",
-      "type": [
-        "string",
-        "null"
-      ],
+      "type": "string",
       "format": "entity",
       "x-irori-entity": {
         "kind": "sensor",
@@ -266,10 +239,7 @@
     "battery_power": {
       "title": "Battery power",
       "description": "Positive while the battery supplies the home.",
-      "type": [
-        "string",
-        "null"
-      ],
+      "type": "string",
       "format": "entity",
       "x-irori-entity": {
         "kind": "sensor",
@@ -295,10 +265,7 @@
     },
     "battery_level": {
       "title": "Battery level",
-      "type": [
-        "string",
-        "null"
-      ],
+      "type": "string",
       "format": "entity",
       "x-irori-entity": {
         "kind": "sensor",
@@ -317,10 +284,7 @@
     },
     "car_power": {
       "title": "Car charging power",
-      "type": [
-        "string",
-        "null"
-      ],
+      "type": "string",
       "format": "entity",
       "x-irori-entity": {
         "kind": "sensor",

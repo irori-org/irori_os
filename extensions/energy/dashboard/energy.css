@@ -30,7 +30,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .switch [aria-pressed="true"] { background: var(--sunk); color: var(--fg); }
 .nav { display: flex; align-items: center; gap: .25rem; font-size: .875rem; }
 .nav button { width: 2.4rem; height: 2.4rem; border: 1px solid var(--line); border-radius: .45rem;
-              background: none; }
+              background: none; font-size: 1.25rem; line-height: 1; }
 .nav button:disabled { opacity: .35; cursor: default; }
 .nav span { min-width: 8rem; text-align: center; }
 /* The last numbers stay, dimmed, while others are read. */
@@ -81,6 +81,9 @@ th { font-weight: 500; border: 0; }
   .card { padding: .8rem .75rem; }
   .switch { flex: 1 1 100%; }
   .switch button { flex: 1; min-height: 2.75rem; padding: .35rem .1rem; font-size: .82rem; }
+  .nav { flex: 1 1 100%; justify-content: space-between; }
+  #solar .top:first-child .nav { flex: 0 1 auto; }
+  #solar .nav span { min-width: 3rem; }
   .nav button { width: 2.75rem; height: 2.75rem; }
   .figures { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .say { font-size: 1.05rem; }
