@@ -41,6 +41,9 @@ is a breaking change to both. That is why they share a version.
 - **Breaking:** `EngineClient::call_service` takes a `run_name` between `run_id` and `parent_id`,
   and `FromExt::CallService` has a field for it: what people know the run by, such as the name of
   a flow. Pass `None` if there is no name. Irori 1.10.0 ignores the name.
+- **Breaking:** `contributes.dashboard` in the manifest is a dashboard an extension brings, as
+  `DashboardContribution { path }`, and at most one. Before, it was reserved. Irori 1.10.0 ignores it
+  with a warning. An extension that needs it says `irori = ">=1.11.0"`.
 
 ## 0.1.0 (not yet published)
 

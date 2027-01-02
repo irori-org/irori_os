@@ -87,7 +87,7 @@ saved.
 | Request | Needs | Answer |
 |---|---|---|
 | `POST /api/dashboards` | run | Starts a new, empty dashboard for the assistant to write (§8a): a random id of ten letters and digits, so no id is handed out twice, with a blank draft numbered 0 and an empty chat, so it has a tab before anything is in it. 201 `{ id }` |
-| `GET /api/dashboards` | use | The dashboards this person may open (§3): `[{ id, name, description?, icon?, theme, bridge, entities, control, people, version, src, draft? }]`. `people` is empty for anyone but an owner. `src` is where the shell frames the page. For an owner, `draft` is the number of the assistant's waiting draft (§8a), and a draft of a dashboard that was never saved is listed too, with `version` 0 and its draft's `src` |
+| `GET /api/dashboards` | use | The dashboards this person may open (§3): `[{ id, name, description?, icon?, theme, bridge, entities, control, people, version, src, draft?, extension?, settings? }]`. The last two are for a dashboard from an extension (§10). `people` is empty for anyone but an owner. `src` is where the shell frames the page. For an owner, `draft` is the number of the assistant's waiting draft (§8a), and a draft of a dashboard that was never saved is listed too, with `version` 0 and its draft's `src` |
 | `GET /api/dashboards/<id>` | run | `{ id, dashboard, files, version }`: `dashboard` is `dashboard.toml` as JSON, `files` maps each path to its text |
 | `PUT /api/dashboards/<id>` | run | Body `{ dashboard, files }`, both as above. Replaces the whole dashboard. Answers `{ version, warnings }`. `warnings` names patterns that match no entity now. A save that changes nothing keeps the same version |
 | `PATCH /api/dashboards/<id>` | run | Body `{ name?, icon? }`: a new name or icon by hand. The saved dashboard takes it as a new version, and a draft waiting to be saved takes it too, keeping its number. Answers `{ version? }` |
@@ -144,6 +144,8 @@ irori.on("theme", (theme) => …);
 await irori.command("light.living_room_lamp", "turn_on", { brightness: 128 });
 await irori.history("sensor.living_room_temperature");          // the last day
 await irori.summary("sensor.living_room_temperature", since);   // hourly
+await irori.totals(["sensor.solar", "sensor.grid"], { since, until, per: "day" });  // counters
+await irori.settings();                     // for a dashboard from an extension (§10)
 await irori.picture("camera.front_door");   // a data: URL
 irori.log("something went wrong");
 ```
@@ -164,13 +166,15 @@ same answers.
 
 | `op` | Checked against | Does |
 |---|---|---|
-| `hello` `{ button? }` | — | `{ bridge: 1, dashboard: { id, name }, theme, can: { entities, control, ask } }`. `button` says whether the page has a `data-irori-ask` button of its own; if not, the shell shows one for an owner. `ask` is true when the person looking may change the dashboard: an owner |
+| `hello` `{ button? }` | — | `{ bridge: 1, dashboard: { id, name }, theme, can: { entities, control, ask, settings } }`. `button` says whether the page has a `data-irori-ask` button of its own; if not, the shell shows one for an owner. `ask` is true when the person looking may change the dashboard: an owner, and not a dashboard from an extension. `settings` is true when they may change the settings of the extension it comes with |
 | `button` `{ button }` | — | The page put up or took down its own `data-irori-ask` button after `hello`; `irori.js` sends it as that happens. `null` |
 | `ask` | `can.ask` | Opens the assistant beside the dashboard, or in kiosk opens the dashboard with the assistant. `null`, or an error |
 | `home` | `entities` + `control` | `{ entities, devices, areas, states }`: only the entities the page may read, the devices they belong to, and the areas those are in |
 | `command` `{ entity_id, command, data? }` | `control` | Sends the command as the person looking at the page (`POST /api/command`). `null`, or an error |
 | `history` `{ entity_id }` | `entities` + `control` | The last day's states of one entity, oldest first |
 | `summary` `{ entity_id, since }` | `entities` + `control` | Hourly summaries since `since` (RFC 3339) |
+| `totals` `{ entity_ids, since, until, per }` | `entities` + `control`, for each of them | How much several counters went up by `hour`, `day` or `month` ([api.md](api.md) §3.2) |
+| `settings` | Only for a dashboard from an extension | The extension's settings that its schema gives to the page (§10) |
 | `picture` `{ entity_id }` | `entities` + `control` | A camera's current picture, as a `data:` URL |
 | `log` `"…"` | — | Writes a line to the shell's console. No answer |
 
@@ -267,8 +271,39 @@ drops the draft; Discard deletes it.
 |---|---|
 | A drag-and-drop editor | AI writes and edits dashboards |
 | Live camera video | Stills only, through `picture` |
-| Cards from extensions, `contributes.dashboard` and `contributes.card` | Both stay reserved in the manifest. Extensions shipping dashboards come later |
+| Cards from extensions, `contributes.card` | Stays reserved in the manifest |
 | Internet access from a page | Fonts, scripts and pictures ship inside the dashboard |
-| Energy | Issue #155 |
-| A ready-made dashboard | A later official extension |
 | A sign-in that renews while a wall tablet uses it | A sign-in lasts 30 days today |
+
+## 10. A dashboard from an extension
+
+An extension can bring one dashboard. The energy dashboard ([energy.md](energy.md)) is one.
+
+```toml
+[[contributes.dashboard]]
+path = "dashboard"      # a folder with dashboard.toml and the page
+```
+
+- The folder has the format and the limits of §2. `people` in its `dashboard.toml` is refused: an
+  extension doesn't decide who may open it. A package with a dashboard that breaks these rules, or
+  whose id a dashboard in the config folder already has, is not installed.
+- At most one for each extension. It can come alone, with no program. The extension is then
+  `running` while it is turned on.
+- It is listed with the other dashboards, under the extension's id. It is read-only: **Ask**,
+  **Edit** and versions are not offered, and the requests that change a dashboard answer 409. In
+  their place an owner has **Settings**, which opens the extension's settings, and **Details**.
+- An update of the extension replaces it. Turning the extension off or uninstalling it removes it.
+
+**Who may open it.** An owner chooses in **Details**, or with `PUT /api/dashboards/<id>/people` and
+`{ people }`, a list of the ids of regular users. Irori keeps it in `$CONFIG/dashboards/people.toml`, outside the
+package, so an update doesn't lose it. An uninstall removes it.
+
+**What it may read.** The entities its `dashboard.toml` names, and those chosen in settings that
+the extension's schema marks with `"x-irori-dashboard": true` and `"format": "entity"`
+([extensions.md](extensions.md) §6.3). As everywhere, a regular user has only those in their rooms.
+
+**Its settings.** `irori.settings()` gives the page the settings with that mark. Everyone who may
+open the dashboard can read them, so a setting without the mark stays out, and a secret is never
+given, marked or not. When the settings change or the extension is updated, `src` changes. An
+owner's open page is then loaded again. Another person has the new settings the next time they open
+the dashboard.

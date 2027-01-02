@@ -43,8 +43,10 @@ mod handover;
 mod live;
 mod people;
 mod phones;
+mod settings_check;
 mod setup_code;
 mod terminal;
+mod totals;
 
 /// The setup code's file in the data directory, which a backup leaves out.
 pub const SETUP_CODE_FILE: &str = setup_code::FILE;
@@ -276,6 +278,7 @@ pub fn router(state: AppState) -> Router {
             ),
         )
         .route("/api/devices/{id}/activity", get(device_activity::list))
+        .route("/api/history/totals", get(totals::totals))
         .route("/api/history/{entity_id}/summary", get(entity_summary))
         .route("/api/history/{entity_id}", get(entity_history))
         .route("/api/recorder", get(recorder_settings).put(set_recorder))
@@ -2387,6 +2390,23 @@ async fn save_extension_settings(
         }
     }
 
+    // An extension with a program checks its own settings when it starts, and says what is wrong
+    // in its status. One without has nobody else to do it.
+    if overview.info.as_ref().is_some_and(|info| !info.has_program) {
+        let mut after = state
+            .0
+            .core
+            .extension_settings_of(id)
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        write_non_secrets(&mut after, &non_secret);
+        after.extend(secret_fields.iter().cloned());
+        if let Err(why) = settings_check::check(schema, &after) {
+            return Err(Box::new(refused(StatusCode::UNPROCESSABLE_ENTITY, why)));
+        }
+    }
+
     // Checked before either half is written: a bad secret value must not leave the non-secret
     // half saved while the secret half fails, half-applying the request.
     let mut secrets_to_set = Vec::new();
@@ -3835,7 +3855,7 @@ async fn uninstall(
             Err(_) => Vec::new(),
         };
         match state.0.host.uninstall(&id, force, keep).await {
-            Ok(()) => {}
+            Ok(()) => dashboards::packaged::uninstalled(&state, &id).await,
             Err(irori_core::NotRemoved::NotUndone(why)) => {
                 #[derive(Debug, Serialize)]
                 struct UndoFailed {
@@ -5824,6 +5844,37 @@ mod tests {
         let summary: serde_json::Value = serde_json::from_slice(&bytes)?;
         assert!(summary["points"].is_array(), "{summary}");
 
+        // Totals: counters only, by name, and only so many periods.
+        for (query, status, said) in [
+            (
+                "entities=sensor.living_room_climate_sensor_temperature&since=2026-01-01T00:00:00Z&until=2026-01-02T00:00:00Z",
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "`sensor.living_room_climate_sensor_temperature` is not a counter",
+            ),
+            (
+                "entities=sensor.nowhere&since=2026-01-01T00:00:00Z&until=2026-01-02T00:00:00Z",
+                StatusCode::NOT_FOUND,
+                "there is no entity `sensor.nowhere`",
+            ),
+            (
+                "since=2026-01-01T00:00:00Z&until=2026-01-02T00:00:00Z",
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "name the counters",
+            ),
+            (
+                "entities=sensor.nowhere&since=2026-01-01T00:00:00Z",
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "give `until`",
+            ),
+        ] {
+            let (got, bytes) = server
+                .send(Request::get(format!("/api/history/totals?{query}")).body(Body::empty())?)
+                .await?;
+            let body = String::from_utf8_lossy(&bytes).into_owned();
+            assert_eq!(got, status, "{query}: {body}");
+            assert!(body.contains(said), "{query}: {body}");
+        }
+
         host.shutdown().await;
         Ok(())
     }
@@ -6221,6 +6272,180 @@ mod tests {
         label = "Lamp"
         entry = "app/index.html"
     "#;
+
+    /// A dashboard that comes with an extension is listed with the home's own, given only the
+    /// settings its schema marks, shared by the owner, and never written to.
+    #[tokio::test]
+    async fn an_extensions_dashboard_is_listed_shared_and_read_only() -> anyhow::Result<()> {
+        let packages = tempfile::tempdir()?;
+        let package = packages.path().join("energy");
+        std::fs::create_dir_all(package.join("dashboard"))?;
+        std::fs::write(
+            package.join("irori-extension.toml"),
+            r#"
+            [extension]
+            id = "energy"
+            name = "Energy"
+            version = "0.1.0"
+            irori = ">=0.0.0"
+            config_schema = "config.schema.json"
+
+            [[contributes.dashboard]]
+            path = "dashboard"
+            "#,
+        )?;
+        std::fs::write(
+            package.join("config.schema.json"),
+            serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "solar": {"type": "string", "format": "entity", "x-irori-dashboard": true},
+                    "account": {"type": "string"},
+                    "prices": {"type": "array", "x-irori-dashboard": true, "items": {
+                        "type": "object", "required": ["price"],
+                        "properties": {"price": {"type": "number"}, "from": {"type": "string"}},
+                    }},
+                },
+            })
+            .to_string(),
+        )?;
+        std::fs::write(
+            package.join("dashboard/dashboard.toml"),
+            "name = \"Energy\"\nbridge = 1\n",
+        )?;
+        std::fs::write(package.join("dashboard/index.html"), "<p>Energy</p>")?;
+
+        let server = Server::new(core())?;
+        let host = irori_core::ExtensionHost::start_with_packages(
+            &server.core,
+            Vec::new(),
+            irori_core::Timing::default(),
+            packages.path().to_owned(),
+        )
+        .map_err(anyhow::Error::msg)?;
+        let energy = ExtensionId::try_from("energy")?;
+        let runs = || {
+            server
+                .core
+                .extensions()
+                .get(&energy)
+                .map(|o| o.status.clone())
+                == Some(irori_core::ExtensionStatus::Running)
+        };
+        for _ in 0..200 {
+            if runs() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(runs(), "{:?}", server.core.extensions());
+        let app = server.app_with(host.clone())?;
+        let ask = async |method: &str, path: &str, body: serde_json::Value| {
+            let request = Request::builder()
+                .method(method)
+                .uri(path)
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))?;
+            let res = app.clone().oneshot(request).await?;
+            let status = res.status();
+            let bytes = res.into_body().collect().await?.to_bytes();
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            anyhow::Ok((
+                status,
+                serde_json::from_str(&text).unwrap_or(serde_json::json!(text)),
+            ))
+        };
+        let none = serde_json::Value::Null;
+
+        let (status, body) = ask(
+            "POST",
+            "/api/extensions/energy/settings",
+            serde_json::json!({"solar": "sensor.roof", "account": "someone"}),
+        )
+        .await?;
+        assert!(status.is_success(), "{status} {body}");
+        let (_, list) = ask("GET", "/api/dashboards", none.clone()).await?;
+        assert_eq!(list[0]["id"], "energy", "{list}");
+        assert_eq!(list[0]["extension"], "energy");
+        assert_eq!(
+            list[0]["settings"],
+            serde_json::json!({"solar": "sensor.roof"})
+        );
+        assert_eq!(list[0]["entities"], serde_json::json!(["sensor.roof"]));
+
+        // A value its schema doesn't allow is refused, rows are kept as they are, and a setting
+        // can be cleared again.
+        let save = |settings| ask("POST", "/api/extensions/energy/settings", settings);
+        let (status, body) = save(serde_json::json!({"prices": [{"price": "much"}]})).await?;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        let prices = serde_json::json!([{"price": 36.5, "from": "2026-01-01"}, {"price": 20.0}]);
+        let (status, body) = save(serde_json::json!({ "prices": prices })).await?;
+        assert!(status.is_success(), "{status} {body}");
+        let (_, list) = ask("GET", "/api/dashboards", none.clone()).await?;
+        assert_eq!(list[0]["settings"]["prices"], prices, "{list}");
+        let before = list[0]["src"].clone();
+        let (status, body) = save(serde_json::json!({"prices": null, "solar": null})).await?;
+        assert!(status.is_success(), "{status} {body}");
+        let (_, list) = ask("GET", "/api/dashboards", none.clone()).await?;
+        assert_eq!(list[0]["settings"], serde_json::json!({}), "{list}");
+        assert_ne!(
+            list[0]["src"], before,
+            "a frame that shows it loads it again only at another address"
+        );
+        assert_eq!(list[0]["entities"], serde_json::json!([]));
+        let src = list[0]["src"].as_str().unwrap_or_default().to_owned();
+        let (status, page) = ask("GET", &src, none.clone()).await?;
+        assert_eq!(
+            (status, page),
+            (StatusCode::OK, serde_json::json!("<p>Energy</p>"))
+        );
+
+        // Nothing writes to it.
+        let whole = serde_json::json!({
+            "dashboard": {"name": "Mine", "bridge": 1}, "files": {"index.html": "x"}
+        });
+        for (method, path, body) in [
+            ("PUT", "/api/dashboards/energy", whole),
+            (
+                "PATCH",
+                "/api/dashboards/energy",
+                serde_json::json!({"name": "Mine"}),
+            ),
+            ("DELETE", "/api/dashboards/energy", none.clone()),
+            (
+                "POST",
+                "/api/dashboards/energy/versions/1/restore",
+                none.clone(),
+            ),
+        ] {
+            let (status, body) = ask(method, path, body).await?;
+            assert_eq!(status, StatusCode::CONFLICT, "{method} {path}: {body}");
+        }
+        assert!(!server.config_dir().join("dashboards/energy").exists());
+
+        // Who may open it is kept in the config folder, and taking somebody off changes the
+        // address.
+        for (people, same) in [(vec!["leo"], true), (vec![], false)] {
+            let (status, body) = ask(
+                "PUT",
+                "/api/dashboards/energy/people",
+                serde_json::json!({ "people": people }),
+            )
+            .await?;
+            assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+            let (_, list) = ask("GET", "/api/dashboards", none.clone()).await?;
+            assert_eq!(list[0]["people"], serde_json::json!(people));
+            assert_eq!(list[0]["src"] == src.as_str(), same);
+        }
+
+        // Turned off or removed, it is gone from the list.
+        let (status, body) = ask("DELETE", "/api/extensions/energy", none.clone()).await?;
+        assert!(status.is_success(), "{status} {body}");
+        let (_, list) = ask("GET", "/api/dashboards", none).await?;
+        assert_eq!(list, serde_json::json!([]));
+        host.shutdown().await;
+        Ok(())
+    }
 
     /// Packs `manifest` as an extension package at `to`.
     fn pack(manifest: &str, to: &std::path::Path) -> anyhow::Result<()> {
@@ -18218,6 +18443,7 @@ echo '{"type":"state_report","report":{"unique_id":"address","state":{"kind":"se
         ("GET", "/api/devices", Filtered),
         ("GET", "/api/entities", Filtered),
         ("GET", "/api/states", Filtered),
+        ("GET", "/api/history/totals", Hidden),
         ("GET", "/api/history/{entity_id}/summary", Hidden),
         ("GET", "/api/history/{entity_id}", Hidden),
         ("GET", "/api/devices/{id}/activity", Hidden),
@@ -18846,6 +19072,10 @@ echo '{"type":"state_report","report":{"unique_id":"address","state":{"kind":"se
             (
                 "GET",
                 "/api/history/{entity_id}/summary?since=2020-01-01T00:00:00Z",
+            ),
+            (
+                "GET",
+                "/api/history/totals?entities={entity_id}&since=2020-01-01T00:00:00Z&until=2020-01-02T00:00:00Z",
             ),
             ("GET", "/api/entities/{entity_id}/picture"),
         ] {

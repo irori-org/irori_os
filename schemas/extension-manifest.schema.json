@@ -257,12 +257,12 @@
           }
         },
         "dashboard": {
-          "description": "Reserved for Phase 2c; read but ignored, with a warning.",
+          "description": "A dashboard (`docs/specs/dashboards.md` §10). At most one.",
           "type": "array",
           "items": {
-            "type": "object",
-            "additionalProperties": true
-          }
+            "$ref": "#/$defs/DashboardContribution"
+          },
+          "maxItems": 1
         },
         "protocol": {
           "description": "At most one per extension in this version (ROADMAP D25).",
@@ -284,6 +284,20 @@
       "description": "Compatible Irori versions: `>=A.B.C`, or `>=A.B.C, <X.Y.Z`, e.g. `>=0.1.0, <0.2.0`.",
       "type": "string",
       "pattern": "^>=(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})(, <(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8}))?$"
+    },
+    "DashboardContribution": {
+      "description": "A `[[contributes.dashboard]]` entry: a dashboard, listed with the home's own. It belongs to the\npackage: an update replaces it, and nobody edits it in Irori. Who may open it is the owner's to\nsay, so its `dashboard.toml` names no `people`.",
+      "type": "object",
+      "properties": {
+        "path": {
+          "description": "The folder with its `dashboard.toml` and its page, relative to the package root.",
+          "$ref": "#/$defs/PackagePath"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "path"
+      ]
     },
     "Description": {
       "description": "A short description. 1-500 characters on one line, no leading or trailing whitespace.",

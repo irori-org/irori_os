@@ -128,20 +128,26 @@ impl ExtensionManifest {
         self.contributes.app.first()
     }
 
+    /// The dashboard it brings, if any.
+    pub fn dashboard(&self) -> Option<&DashboardContribution> {
+        self.contributes.dashboard.first()
+    }
+
+    /// Whether it has a program: one Irori starts, or one that dials in. An extension that only
+    /// brings a page or a dashboard has none.
+    pub fn has_program(&self) -> bool {
+        !self.contributes.protocol.is_empty() || self.is_engine()
+    }
+
     /// Parts of the manifest this version of Irori ignores. Not errors: an extension can offer
     /// newer contribution kinds and still work on an older core. Show these to the user.
     pub fn warnings(&self) -> Vec<String> {
         let id = &self.extension.id;
         let mut warnings = Vec::new();
-        for (kind, entries) in [
-            ("dashboard", &self.contributes.dashboard),
-            ("card", &self.contributes.card),
-        ] {
-            if !entries.is_empty() {
-                warnings.push(format!(
-                    "extension `{id}`: `contributes.{kind}` is not supported by this version of Irori yet; ignoring it"
-                ));
-            }
+        if !self.contributes.card.is_empty() {
+            warnings.push(format!(
+                "extension `{id}`: `contributes.card` is not supported by this version of Irori yet; ignoring it"
+            ));
         }
         for kind in self.contributes.other.keys() {
             warnings.push(format!(
@@ -209,9 +215,10 @@ pub struct Contributions {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(length(max = 1))]
     pub protocol: Vec<ProtocolContribution>,
-    /// Reserved for Phase 2c; read but ignored, with a warning.
+    /// A dashboard (`docs/specs/dashboards.md` §10). At most one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub dashboard: Vec<ReservedContribution>,
+    #[schemars(length(max = 1))]
+    pub dashboard: Vec<DashboardContribution>,
     /// Reserved for Phase 2c; read but ignored, with a warning.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub card: Vec<ReservedContribution>,
@@ -267,6 +274,12 @@ impl Contributions {
                 self.app.len()
             )));
         }
+        if self.dashboard.len() > 1 {
+            return Err(InvariantError(format!(
+                "an extension contributes at most one dashboard (found {})",
+                self.dashboard.len()
+            )));
+        }
         if !self.protocol.is_empty() && !self.automation.is_empty() {
             return Err(InvariantError(
                 "an extension runs one process: contribute a protocol or an automation engine, not both"
@@ -313,6 +326,16 @@ pub struct AppContribution {
     /// given it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub users: bool,
+}
+
+/// A `[[contributes.dashboard]]` entry: a dashboard, listed with the home's own. It belongs to the
+/// package: an update replaces it, and nobody edits it in Irori. Who may open it is the owner's to
+/// say, so its `dashboard.toml` names no `people`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DashboardContribution {
+    /// The folder with its `dashboard.toml` and its page, relative to the package root.
+    pub path: PackagePath,
 }
 
 /// Where an app's entry appears.

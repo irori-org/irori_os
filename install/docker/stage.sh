@@ -42,6 +42,8 @@ for row in "amd64 x64 x86_64-unknown-linux-musl" "arm64 arm64 aarch64-unknown-li
     while read -r id bin; do
         mkdir -p "$dest/extensions/$id"
         tar -xzf "$dist/$bin-$triple.tar.gz" -C "$dest/extensions/$id"
+        # One with no program of its own (only a page) names none to run.
+        grep -q '^run *=' "$dest/extensions/$id/irori-extension.toml" || continue
         [[ -x "$dest/extensions/$id/bin/$bin" ]] || {
             echo "$bin-$triple.tar.gz has no bin/$bin" >&2
             exit 1

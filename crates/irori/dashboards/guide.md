@@ -75,6 +75,10 @@ irori.on("theme", (theme) => { /* theme.dark changed */ });
 await irori.command("light.living_room_lamp", "turn_on", { brightness: 128 });
 await irori.command("light.living_room_lamp", "toggle");
 const day = await irori.history("sensor.living_room_temperature");   // last day, oldest first
+// How much counters (`state_class` "total" or "total_increasing": energy, water, gas) went up in
+// each period. `per` is "hour", "day" or "month". null is a period with no record, not 0.
+const use = await irori.totals(["sensor.house_energy"], { since, until, per: "day" });
+// { starts: ["2026-01-01T00:00:00+01:00", …], values: { "sensor.house_energy": [8.1, null, …] } }
 const src = await irori.picture("camera.front_door");                // a data: URL for <img>
 ```
 

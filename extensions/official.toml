@@ -283,5 +283,15 @@ source = "extensions/files"
 crate = "irori-engine-files"
 bin = "irori-ext-files"
 
+[[extension]]
+id = "energy"
+name = "Energy"
+category = "app"
+description = "A dashboard for solar, battery, grid, car and appliances: power now, totals by day, week, month and year, how much solar was used at home, and what it cost."
+version = "0.1.0"
+source = "extensions/energy"
+# No `crate`: it has no program. `bin` only names its packages.
+bin = "irori-ext-energy"
+
 # Helpers aren't listed here: they're core to Irori (crates/irori-helpers), built in and always
 # running, not an installable package.

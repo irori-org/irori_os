@@ -22,6 +22,8 @@ use irori_types::dashboard::{self, DESCRIPTION, Dashboard};
 use irori_types::{DashboardId, PackagePath, UserId};
 use serde::{Deserialize, Serialize};
 
+pub mod packaged;
+
 use super::auth::Actor;
 use super::trail::Trail;
 use super::{AppState, refused};
@@ -126,6 +128,10 @@ pub(super) fn routes() -> Router<AppState> {
                 .patch(rename)
                 .delete(remove)
                 .layer(axum::extract::DefaultBodyLimit::max(MOST_BODY)),
+        )
+        .route(
+            "/api/dashboards/{id}/people",
+            axum::routing::put(packaged::share),
         )
         .route("/api/dashboards/{id}/versions", get(versions))
         .route(
@@ -487,6 +493,12 @@ struct Entry {
     version: u32,
     /// Whether it is in the dashboards folder, rather than only a draft of the assistant's.
     saved: bool,
+    /// The extension it comes with. Such a dashboard is changed in the extension's settings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    extension: Option<irori_types::ExtensionId>,
+    /// That extension's settings, as far as its page may read them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    settings: Option<serde_json::Map<String, serde_json::Value>>,
     /// Where the shell frames its page.
     src: String,
     /// Which draft of it the assistant has waiting, if any. Only an owner is told.
@@ -507,6 +519,8 @@ impl Entry {
             people: if owner { dashboard.people } else { Vec::new() },
             version,
             saved: true,
+            extension: None,
+            settings: None,
             src,
             draft: None,
             id,
@@ -556,6 +570,22 @@ async fn list(
             Entry::of(id.clone(), dashboard, newest(&config, &id), src, who.owner)
         })
         .collect();
+    for packaged in packaged::all(&state.0.core, state.0.host.packages_dir(), &config) {
+        if may_open(&who, &packaged.dashboard) {
+            // Another address when the extension is updated or its settings change: a frame that
+            // shows the page loads it again only when its address is another one.
+            let src = format!(
+                "/boards/{}/?v={:x}",
+                boards.key_for(&packaged.id),
+                packaged.edition()
+            );
+            let mut entry = Entry::of(packaged.id, packaged.dashboard, 0, src, who.owner);
+            entry.extension = Some(packaged.extension);
+            entry.settings = Some(packaged.settings);
+            listed.push(entry);
+        }
+    }
+    listed.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
     // The owner also sees what the assistant drafted and nobody has saved yet: a draft of a
     // new dashboard would otherwise be lost from view once its chat is closed.
     if who.owner {
@@ -599,7 +629,18 @@ async fn read(State(state): State<AppState>, Path(id): Path<DashboardId>) -> Res
             id,
         })
         .into_response(),
-        None => no_such(&id),
+        None => {
+            let packaged = packaged::one(&state.0.core, state.0.host.packages_dir(), &config, &id);
+            match packaged.and_then(|packaged| packaged.whole()) {
+                Some(saved) => Json(Whole {
+                    version: 0,
+                    saved,
+                    id,
+                })
+                .into_response(),
+                None => no_such(&id),
+            }
+        }
     }
 }
 
@@ -618,6 +659,9 @@ async fn save(
     Json(saved): Json<Saved>,
 ) -> Response {
     trail.target(id.as_str());
+    if let Some(refusal) = packaged::read_only(&state.0.core, &id) {
+        return refusal;
+    }
     let config = state.0.config.dir().await;
     let written = {
         let _writing = state.0.dashboards.writing.lock().await;
@@ -664,6 +708,12 @@ async fn remove(
         let _writing = state.0.dashboards.writing.lock().await;
         forget(&config, &id)
     };
+    // The home's own goes first, when a folder put there by hand has an extension's id.
+    if matches!(removed, Ok(false))
+        && let Some(refusal) = packaged::read_only(&state.0.core, &id)
+    {
+        return refusal;
+    }
     if matches!(removed, Ok(true)) {
         drop_draft(data_dir(&state), &id);
         state.0.dashboards.forget(&id);
@@ -719,6 +769,9 @@ async fn restore(
 ) -> Response {
     trail.target(id.as_str());
     trail.detail(format!("version {number}"));
+    if let Some(refusal) = packaged::read_only(&state.0.core, &id) {
+        return refusal;
+    }
     let config = state.0.config.dir().await;
     let Some(kept) = version(&config, &id, number) else {
         return refused(
@@ -853,6 +906,9 @@ async fn rename(
     Json(renamed): Json<Renamed>,
 ) -> Response {
     trail.target(id.as_str());
+    if let Some(refusal) = packaged::read_only(&state.0.core, &id) {
+        return refusal;
+    }
     let config = state.0.config.dir().await;
     let data = data_dir(&state);
     let _writing = state.0.dashboards.writing.lock().await;
@@ -986,7 +1042,17 @@ async fn page_of(
             .join(relative.as_str())
     } else {
         let config = state.0.config.dir().await;
-        folder(&config).join(id.as_str()).join(relative.as_str())
+        let own = folder(&config).join(id.as_str());
+        let dir = if own.join(DESCRIPTION).exists() {
+            own
+        } else {
+            let found = packaged::one(&state.0.core, state.0.host.packages_dir(), &config, &id);
+            match found {
+                Some(packaged) => packaged.folder,
+                None => return gone(),
+            }
+        };
+        dir.join(relative.as_str())
     };
     match std::fs::read(&file) {
         Ok(bytes) => {

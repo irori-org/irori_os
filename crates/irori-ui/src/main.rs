@@ -52,6 +52,7 @@ mod removal;
 mod rich;
 mod segmented;
 mod settings;
+mod settings_entity;
 mod settings_form;
 mod setup;
 mod side;
@@ -646,6 +647,24 @@ fn AppLinks() -> impl IntoView {
 fn SidebarGlide(sidebar: NodeRef<leptos::html::Aside>) -> impl IntoView {
     let location = use_location();
     let boards = expect_context::<dashboards::BoardList>();
+    // An extension can bring a dashboard, so the list is read again when one comes, goes, or is
+    // turned on or off.
+    let live = expect_context::<Live>();
+    let extensions = Memo::new(move |_| {
+        live.home.with(|home| {
+            home.extensions
+                .iter()
+                .map(|(id, extension)| (id.clone(), extension.state == "disabled"))
+                .collect::<Vec<_>>()
+        })
+    });
+    Effect::new(move |before: Option<Vec<_>>| {
+        let now = extensions.get();
+        if before.is_some_and(|before| before != now) {
+            boards.refresh();
+        }
+        now
+    });
     // Not the mark, though it is a link too, to the assistant: it sits in a row with the fold
     // button, and shows that it is the page being read in its own way. The dashboards' tabs
     // move when one is added, renamed or saved, so the highlight follows them too.

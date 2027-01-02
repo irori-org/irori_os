@@ -106,7 +106,12 @@ struct HostInner {
     /// The packages being installed, updated or uninstalled right now, each held by a
     /// [`PackageClaim`].
     work: std::sync::Mutex<BTreeMap<ExtensionId, PackageWork>>,
+    /// What else a package must pass before it is put in place.
+    check: std::sync::OnceLock<PackageCheck>,
 }
+
+/// Looks at a package that is about to be installed: its folder and its manifest.
+type PackageCheck = Box<dyn Fn(&Path, &ExtensionManifest) -> Result<(), String> + Send + Sync>;
 
 /// What is being done to an extension's package. Fetching one can take minutes (a checkout
 /// builds it), so whoever asks again, from another tab or after a reload, is told it's underway
@@ -329,6 +334,7 @@ impl ExtensionHost {
                 running: std::sync::Mutex::default(),
                 inbound: std::sync::Mutex::default(),
                 work: std::sync::Mutex::default(),
+                check: std::sync::OnceLock::new(),
             }),
         };
         for builtin in builtins {
@@ -399,6 +405,22 @@ impl ExtensionHost {
         }
     }
 
+    /// Has every package pass `check` before it is installed or replaces another. The host doesn't
+    /// know what the server makes of a package's other files. Only the first check is kept.
+    pub fn check_packages(
+        &self,
+        check: impl Fn(&Path, &ExtensionManifest) -> Result<(), String> + Send + Sync + 'static,
+    ) {
+        let _ = self.inner.check.set(Box::new(check));
+    }
+
+    fn checked(&self, dir: &Path, manifest: &ExtensionManifest) -> Result<(), String> {
+        self.inner
+            .check
+            .get()
+            .map_or(Ok(()), |check| check(dir, manifest))
+    }
+
     /// Starts a package that has already been written under `packages_dir/<id>/`, moving it
     /// there first if it came from elsewhere. Keeps `uninstall` and the next start able to
     /// find the one directory an extension lives in.
@@ -408,6 +430,7 @@ impl ExtensionHost {
         if self.is_running(&id) {
             return Err(format!("`{id}` is already running"));
         }
+        self.checked(&dir, &manifest)?;
         let home = self.inner.packages_dir.join(id.as_str());
         if home != dir {
             if home.exists() {
@@ -436,6 +459,7 @@ impl ExtensionHost {
         if !home.is_dir() {
             return Err(format!("`{id}` is not installed"));
         }
+        self.checked(&dir, &manifest)?;
         if !carry {
             std::fs::write(home.join(NOT_CARRIED), "")
                 .map_err(|e| format!("could not prepare {}: {e}", home.display()))?;
@@ -937,6 +961,8 @@ async fn supervise(
             missing_hint: contribution.missing_hint.clone(),
             history: contribution.history,
             app: None,
+            dashboard: None,
+            has_program: true,
             engine: false,
             answer_within_seconds: contribution.answer_within_seconds,
             answers: contribution.answers.clone(),
@@ -1525,45 +1551,12 @@ async fn supervise_package(
     let protocol = ProtocolId::try_from(extension.as_str())
         .expect("extension ids and protocol ids share the slug format");
     let app = crate::engine::app_info(&manifest);
-    if !is_protocol && !manifest.is_engine() {
-        // Nothing to run: a page on its own, or only kinds this version ignores.
-        let has_app = app.is_some();
-        core.describe_extension(
-            &extension,
-            crate::ExtensionInfo {
-                name: manifest.extension.name.clone(),
-                description: manifest.extension.description.clone(),
-                version: manifest.extension.version.clone(),
-                entity_kinds: Vec::new(),
-                iot_class: None,
-                icon: read_icon(&dir, &manifest),
-                config_schema: None,
-                actions: Vec::new(),
-                unpairs: false,
-                setup: Vec::new(),
-                missing_hint: None,
-                history: false,
-                app,
-                engine: false,
-                answer_within_seconds: None,
-                answers: Vec::new(),
-                tidies_up: false,
-                webhook: false,
-                public_file: None,
-                exposes: false,
-            },
-        );
-        if !has_app {
-            core.set_status(&extension, crate::ExtensionStatus::Disabled);
-            return;
-        }
-        core.set_status(&extension, crate::ExtensionStatus::Running);
-        let _ = stop.wait_for(|stop| *stop).await;
-        core.set_status(&extension, crate::ExtensionStatus::Disabled);
-        return;
-    }
+    let dashboard = manifest.dashboard().map(|dashboard| dashboard.path.clone());
+    // One that only brings a page or a dashboard has nothing to start. It is set up, turned off
+    // and refused like any other.
+    let has_program = manifest.has_program();
     // A program that dials in has no command. One Irori starts must name one.
-    let run = if inbound {
+    let run = if inbound || !has_program {
         None
     } else {
         let Some(run) = manifest.run_command().cloned() else {
@@ -1631,6 +1624,8 @@ async fn supervise_package(
             missing_hint: contribution.and_then(|contribution| contribution.missing_hint.clone()),
             history: contribution.is_some_and(|contribution| contribution.history),
             app: app.clone(),
+            dashboard: dashboard.clone(),
+            has_program,
             engine: manifest.is_engine(),
             answer_within_seconds: contribution
                 .and_then(|contribution| contribution.answer_within_seconds),
@@ -1658,6 +1653,12 @@ async fn supervise_package(
                 retry_at: None,
             },
         );
+        return;
+    }
+
+    if !has_program && app.is_none() && dashboard.is_none() {
+        // Only kinds this version ignores.
+        core.set_status(&extension, crate::ExtensionStatus::Disabled);
         return;
     }
 
@@ -1718,6 +1719,20 @@ async fn supervise_package(
                     delay = timing.first_retry;
                     continue;
                 }
+                () = switch.off(&extension) => continue,
+            }
+        }
+        if !has_program {
+            // Said each time, so whoever shows its dashboard learns that its settings changed.
+            core.set_status(&extension, crate::ExtensionStatus::Starting);
+            core.set_status(&extension, crate::ExtensionStatus::Running);
+            tokio::select! {
+                biased;
+                _ = stop.wait_for(|stop| *stop) => {
+                    core.set_status(&extension, crate::ExtensionStatus::Disabled);
+                    return;
+                }
+                () = settings_changed(&mut settings, &extension, &started_with) => continue,
                 () = switch.off(&extension) => continue,
             }
         }

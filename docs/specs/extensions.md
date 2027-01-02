@@ -355,7 +355,7 @@ One list per contribution kind, written as TOML arrays of tables (`[[contributes
 | Kind | Status | What it is |
 |---|---|---|
 | `protocol` | **Phase 1**, specified below and in [protocols.md](protocols.md) | Brings in devices and entities — MQTT, ESPHome, Zigbee, Matter, or a vendor API |
-| `dashboard` | Reserved. Dashboards themselves are specified in [dashboards.md](dashboards.md); an extension can't ship one yet | A dashboard packaged with an extension |
+| `dashboard` | **Specified** in [dashboards.md](dashboards.md) §10. Needs `irori = ">=1.11.0"`: an older core ignores it with a warning | A dashboard, listed with the home's own |
 | `card` | Reserved | A visualization used inside dashboards |
 | `app` | **Specified** in [automations.md](automations.md) §B1, §B3 | A page of its own in the sidebar, served from the package |
 | `automation` | **Specified** in [automations.md](automations.md) §B1, §B2 | An automation engine. The core does not ship one; engines are installed as extensions |
@@ -383,14 +383,14 @@ One list per contribution kind, written as TOML arrays of tables (`[[contributes
 extension id.
 
 **At most one process per extension**: it contributes a `protocol` or an `automation`, not both.
-An `app` can accompany either, or come alone ([automations.md](automations.md) §B1).
+An `app` or a `dashboard` can accompany either, or come alone ([automations.md](automations.md) §B1).
 
 ### 6.2 Kinds this version doesn't implement
 
 An extension may contribute kinds a given Irori doesn't implement: the reserved ones above, or
 kinds added in a later Irori. This version **reads them, ignores them, and shows a warning**
-(`contributes.dashboard isn't supported by this version of Irori yet; ignoring it`); they're
-never an error. So an extension can ship a dashboard for newer Irori and still provide its
+(`contributes.card isn't supported by this version of Irori yet; ignoring it`); they're
+never an error. So an extension can ship a card for newer Irori and still provide its
 protocol on older ones.
 
 They must still be lists of tables. Their fields aren't checked until the version that
@@ -399,6 +399,31 @@ implements them.
 **Everything else unknown is an error.** An unknown field in `[extension]`, `[permissions]`, or
 a protocol entry, or an unknown top-level table, is almost always a typo, so it fails loudly.
 A manifest that needs a newer Irori for such a field says so in `irori`.
+
+### 6.3 What the settings form understands
+
+The form is drawn from `config_schema`. Besides the usual JSON Schema (`title`, `description`,
+`default`, `enum`, `minimum`, `maximum`, `required`), it has these for choosing entities, for rows
+and for the order. They need Irori 1.11.0; an older one shows a text field, or leaves the setting
+out.
+
+| In the schema | In the form |
+|---|---|
+| `"type": "string", "format": "entity"` | A list of the home's entities, with device, room and value. An entity that is gone stays, shown as gone |
+| An array of those | Several entities, with **Remove** for each |
+| `"x-irori-entity": { kind, device_class, state_class, words }` | Only entities of that kind, with one of those classes. Those with one of the `words` in their name come first. For an array, it goes beside `items` |
+| `"type": "string", "format": "date"` | A date |
+| An array of flat objects | Rows, with **Add** and **Remove** |
+| `"x-irori-order": 1` | The place in the form. Fields without one come after those that have it |
+| `"x-irori-group": "…"` | A heading over the fields of that group |
+| `"x-irori-dashboard": true` | Nothing in the form. The setting is given to the extension's dashboard ([dashboards.md](dashboards.md) §10) |
+
+Clearing an optional field removes it from `extensions/<id>.toml`. In `POST
+/api/extensions/<id>/settings`, `null` does that.
+
+**With a program**, it checks the values when it starts, and says what is wrong with them. **With
+no program**, Irori checks them against the schema before it saves them, and refuses the save with a
+sentence that names the setting.
 
 ## 7. `[permissions]`
 

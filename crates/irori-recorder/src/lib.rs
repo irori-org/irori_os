@@ -98,6 +98,11 @@ const PRUNE_EVERY: Duration = Duration::from_secs(60 * 60);
 /// How often closed periods are summarized while the process is up.
 const COMPILE_EVERY: Duration = Duration::from_secs(30);
 
+/// Time without a sign of life after which Irori is taken not to have been running: stopped, or
+/// on a computer that slept. The writer wakes every [`COMPILE_EVERY`], so it is never this late
+/// on its own.
+const ASLEEP_NS: i64 = 2 * stats::FIVE_MIN_NS;
+
 /// Closed periods summarized on one ordinary turn. A restart catches up over many turns, so
 /// opening the database does not wait to summarize the whole window.
 const COMPILE_BUDGET: usize = 64;
@@ -122,6 +127,7 @@ pub const HISTORY_TABLES: &[&str] = &[
     "statistics_short_term",
     "statistics",
     "automation_calls",
+    "recorder_runs",
 ];
 
 /// The history tables as this crate's code expects them, for a file nobody has versioned: this
@@ -145,7 +151,8 @@ CREATE TABLE IF NOT EXISTS converted_units (
 CREATE TABLE IF NOT EXISTS statistic_entities (
     entity_id TEXT PRIMARY KEY,
     class TEXT NOT NULL,
-    compiled_until_ns INTEGER NOT NULL
+    compiled_until_ns INTEGER NOT NULL,
+    available INTEGER NOT NULL DEFAULT 1
 );
 CREATE TABLE IF NOT EXISTS statistics_short_term (
     entity_id TEXT NOT NULL,
@@ -177,6 +184,11 @@ CREATE TABLE IF NOT EXISTS automation_calls (
     parent_id TEXT
 );
 CREATE INDEX IF NOT EXISTS automation_calls_at ON automation_calls (at_ns);
+
+CREATE TABLE IF NOT EXISTS recorder_runs (
+    started_ns INTEGER PRIMARY KEY,
+    seen_ns INTEGER NOT NULL
+);
 ";
 
 /// How long history is kept. `retain_days` covers the changes and the five-minute summaries.
@@ -283,6 +295,13 @@ enum Job {
         entity_id: EntityId,
         since: Timestamp,
         reply: std::sync::mpsc::Sender<Vec<SummaryPoint>>,
+    },
+    /// How much each of these counters changed, hour by hour.
+    Counted {
+        entities: Vec<EntityId>,
+        since: Timestamp,
+        until: Timestamp,
+        reply: std::sync::mpsc::Sender<Vec<Vec<(Timestamp, f64)>>>,
     },
     /// The newest row kept for this entity, however old.
     Last {
@@ -404,6 +423,9 @@ fn abandon(job: Job) {
             let _ = reply.send(Changes::default());
         }
         Job::Summaries { reply, .. } => {
+            let _ = reply.send(Vec::new());
+        }
+        Job::Counted { reply, .. } => {
             let _ = reply.send(Vec::new());
         }
         Job::Last { reply, .. } => {
@@ -793,6 +815,29 @@ impl Recorder {
         reply_rx.recv().unwrap_or_default()
     }
 
+    /// How much each of these counters changed in each hour that starts in `[since, until)`,
+    /// oldest first, in the order the counters are given. An hour in which a counter could not
+    /// be read, or Irori was not running, is left out; the hour under way has what was counted
+    /// so far. Empty when the writer has stopped.
+    pub fn counted(
+        &self,
+        entities: Vec<EntityId>,
+        since: Timestamp,
+        until: Timestamp,
+    ) -> Vec<Vec<(Timestamp, f64)>> {
+        let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+        if !self.enqueue_waiting(Job::Counted {
+            entities,
+            since,
+            until,
+            reply: reply_tx,
+        }) {
+            tracing::warn!("the recorder has stopped; totals could not be read");
+            return Vec::new();
+        }
+        reply_rx.recv().unwrap_or_default()
+    }
+
     /// When what's kept for `entity_id` begins: its oldest change, or with `hourly` its oldest
     /// hourly summary. `None` when nothing is kept for it. A read, like [`Recorder::since`].
     pub fn began(&self, entity_id: &EntityId, hourly: bool) -> Option<Timestamp> {
@@ -871,7 +916,12 @@ fn serve(
     let mut last_prune = Instant::now();
     let mut last_compile = Instant::now();
     let mut batch = Vec::new();
+    let mut run = Run::default();
     loop {
+        // Said before anything is summarized, so the periods that just closed count as recorded.
+        if let Some(now) = now_ns() {
+            note_write(&mut last_write_ok, run.seen(&connection, now));
+        }
         if shutdown.load(Ordering::SeqCst) {
             let rest = {
                 let mut queue = lock(&mailbox.queue);
@@ -922,6 +972,38 @@ fn serve(
             );
         }
         write_batch(&mut connection, &mut batch, &mut last_write_ok);
+    }
+}
+
+/// This run of the recorder, as `recorder_runs` keeps it: what tells an hour in which Irori was
+/// stopped from one in which nothing changed.
+#[derive(Debug, Default)]
+struct Run(Option<(i64, i64)>);
+
+impl Run {
+    /// Irori is running at `now`. Written once for each five minutes, which is as finely as it
+    /// is read. After a silence, or when the clock was put back, a new run begins.
+    fn seen(&mut self, connection: &Connection, now: i64) -> Result<(), String> {
+        let (started, due) = match self.0 {
+            Some((started, seen)) if now >= started && now - seen <= ASLEEP_NS => (
+                started,
+                stats::align_down(now, stats::FIVE_MIN_NS)
+                    > stats::align_down(seen, stats::FIVE_MIN_NS),
+            ),
+            _ => (now, true),
+        };
+        if !due {
+            return Ok(());
+        }
+        connection
+            .execute(
+                "INSERT INTO recorder_runs (started_ns, seen_ns) VALUES (?1, ?2)
+                 ON CONFLICT(started_ns) DO UPDATE SET seen_ns = excluded.seen_ns",
+                [started, now],
+            )
+            .map_err(|error| error.to_string())?;
+        self.0 = Some((started, now));
+        Ok(())
     }
 }
 
@@ -1160,6 +1242,26 @@ fn apply(
             };
             let _ = reply.send(points);
         }
+        Job::Counted {
+            entities,
+            since,
+            until,
+            reply,
+        } => {
+            write_batch(connection, batch, last_write_ok);
+            let counted = entities
+                .iter()
+                .map(|entity| {
+                    count(connection, entity, since, until, batch, last_write_ok).unwrap_or_else(
+                        |error| {
+                            tracing::warn!(%error, "totals could not be read");
+                            Vec::new()
+                        },
+                    )
+                })
+                .collect();
+            let _ = reply.send(counted);
+        }
         Job::Configure {
             retention: next,
             reply,
@@ -1188,20 +1290,47 @@ fn summarize(
     batch: &[Change],
     last_write_ok: &mut bool,
 ) -> Result<Vec<SummaryPoint>, String> {
-    if let Some(now) = now_ns() {
-        match stats::compile(connection, SUMMARY_BUDGET, Some(entity_id), now) {
-            Ok(()) if batch.is_empty() => *last_write_ok = true,
-            Ok(()) => {}
-            Err(error) => {
-                *last_write_ok = false;
-                return Err(error);
-            }
-        }
-    }
+    catch_up(connection, entity_id, batch, last_write_ok)?;
     let Some(since_ns) = nanos(since) else {
         return Ok(Vec::new());
     };
     stats::summaries(connection, entity_id, since_ns)
+}
+
+fn count(
+    connection: &mut Connection,
+    entity_id: &EntityId,
+    since: Timestamp,
+    until: Timestamp,
+    batch: &[Change],
+    last_write_ok: &mut bool,
+) -> Result<Vec<(Timestamp, f64)>, String> {
+    catch_up(connection, entity_id, batch, last_write_ok)?;
+    let (Some(since), Some(until)) = (nanos(since), nanos(until)) else {
+        return Ok(Vec::new());
+    };
+    stats::counted(connection, entity_id, since, until)
+}
+
+/// Summarizes the periods of one entity that have closed, before its summaries are read.
+fn catch_up(
+    connection: &mut Connection,
+    entity_id: &EntityId,
+    batch: &[Change],
+    last_write_ok: &mut bool,
+) -> Result<(), String> {
+    let Some(now) = now_ns() else {
+        return Ok(());
+    };
+    match stats::compile(connection, SUMMARY_BUDGET, Some(entity_id), now) {
+        Ok(()) if batch.is_empty() => *last_write_ok = true,
+        Ok(()) => {}
+        Err(error) => {
+            *last_write_ok = false;
+            return Err(error);
+        }
+    }
+    Ok(())
 }
 
 fn write_batch(connection: &mut Connection, batch: &mut Vec<Change>, last_write_ok: &mut bool) {
@@ -1696,6 +1825,19 @@ fn prune_before(connection: &Connection, retention: &Retention, cutoff: i64) -> 
     // Which flow sent a command is read only beside the change it caused.
     connection
         .execute("DELETE FROM automation_calls WHERE at_ns < ?1", [cutoff])
+        .map_err(|error| error.to_string())?;
+    // A run is read only while a period it covers is still to be summarized. The newest stays:
+    // it is the one under way, or the last thing known before this start.
+    connection
+        .execute(
+            "DELETE FROM recorder_runs
+             WHERE seen_ns < ?1
+               AND seen_ns < (SELECT MAX(seen_ns) FROM recorder_runs)
+               AND seen_ns < COALESCE(
+                   (SELECT MIN(compiled_until_ns) FROM statistic_entities), ?1
+               )",
+            [cutoff],
+        )
         .map_err(|error| error.to_string())?;
     // Five-minute rows of an hour that is still open have to stay. The hour is written only
     // when its last period is compiled, and compilation can already be past the cutoff while
@@ -2773,5 +2915,120 @@ mod tests {
             )
             .expect("the finished sensor can be counted");
         assert_eq!(done, 0, "a finished hour's five-minute rows are deleted");
+    }
+
+    fn gone(name: &str, value: f64, at: Timestamp) -> EntityState {
+        EntityState {
+            availability: Availability::Unavailable,
+            ..reading(name, value, at)
+        }
+    }
+
+    /// The five-minute changes stored for `sensor`, by period.
+    fn periods(connection: &Connection, sensor: &EntityId) -> Vec<(i64, Option<f64>)> {
+        let mut rows = connection
+            .prepare(
+                "SELECT start_ns / ?2, sum FROM statistics_short_term
+                 WHERE entity_id = ?1 ORDER BY start_ns",
+            )
+            .expect("the table can be read");
+        rows.query_map(
+            rusqlite::params![sensor.as_str(), stats::FIVE_MIN_NS],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("the rows can be listed")
+        .collect::<Result<_, _>>()
+        .expect("every row parses")
+    }
+
+    #[test]
+    fn a_counter_that_is_offline_has_no_total_and_one_that_stands_still_has_zero() {
+        let mut connection = memory();
+        let sensor = entity("sensor.energy");
+        stats::note_class(&connection, &sensor, StateClass::TotalIncreasing, 1_000)
+            .expect("the sensor is marked");
+        let five = stats::FIVE_MIN_NS;
+        for state in [
+            reading("sensor.energy", 10.0, at_ns(1_000)),
+            // Offline within period 1, back within period 4.
+            gone("sensor.energy", 10.0, at_ns(five + 1_000)),
+            reading("sensor.energy", 13.0, at_ns(4 * five + 1_000)),
+        ] {
+            plant(&connection, &state);
+        }
+        // In two turns, as the writer does it: what it was between them is remembered.
+        stats::compile(&mut connection, 8, Some(&sensor), 3 * five).expect("the first turn");
+        connection
+            .execute(
+                "DELETE FROM state_history WHERE updated_ns < ?1",
+                [3 * five],
+            )
+            .expect("the rows the first turn read are deleted");
+        stats::compile(&mut connection, 8, Some(&sensor), 6 * five).expect("the second turn");
+
+        assert_eq!(
+            periods(&connection, &sensor),
+            vec![
+                (0, None),
+                (1, Some(0.0)), // it was there for a second of it
+                (4, Some(3.0)), // what it counted meanwhile
+                (5, Some(0.0)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_period_irori_did_not_run_in_has_no_total() {
+        let mut connection = memory();
+        let sensor = entity("sensor.energy");
+        let five = stats::FIVE_MIN_NS;
+        stats::note_class(&connection, &sensor, StateClass::TotalIncreasing, 1_000)
+            .expect("the sensor is marked");
+        plant(&connection, &reading("sensor.energy", 10.0, at_ns(1_000)));
+        let mut run = Run::default();
+        run.seen(&connection, 500).expect("started");
+        run.seen(&connection, 2 * five + 1).expect("running");
+        // A new process, or the same one on a computer that slept.
+        run.seen(&connection, 6 * five + 1).expect("started again");
+        stats::compile(&mut connection, 16, Some(&sensor), 7 * five).expect("compile");
+
+        let seen: Vec<i64> = periods(&connection, &sensor)
+            .into_iter()
+            .map(|(period, _)| period)
+            .collect();
+        assert_eq!(seen, [0, 1, 2, 6]);
+        let runs: i64 = connection
+            .query_row("SELECT COUNT(*) FROM recorder_runs", [], |row| row.get(0))
+            .expect("the runs can be counted");
+        assert_eq!(runs, 2);
+    }
+
+    #[test]
+    fn totals_have_the_hour_under_way_and_leave_out_the_ones_with_no_record() {
+        let mut connection = memory();
+        let sensor = entity("sensor.energy");
+        let hour = stats::HOUR_NS;
+        stats::note_class(&connection, &sensor, StateClass::TotalIncreasing, 1_000)
+            .expect("the sensor is marked");
+        for state in [
+            reading("sensor.energy", 10.0, at_ns(1_000)),
+            reading("sensor.energy", 12.0, at_ns(hour / 2)),
+            gone("sensor.energy", 12.0, at_ns(hour - 1_000)),
+            reading("sensor.energy", 17.0, at_ns(2 * hour + 1_000)),
+        ] {
+            plant(&connection, &state);
+        }
+        stats::compile(
+            &mut connection,
+            64,
+            Some(&sensor),
+            2 * hour + 2 * stats::FIVE_MIN_NS,
+        )
+        .expect("compile");
+
+        let all = stats::counted(&connection, &sensor, 0, 3 * hour).expect("the hours");
+        assert_eq!(all, vec![(at_ns(0), 2.0), (at_ns(2 * hour), 5.0)]);
+        let first = stats::counted(&connection, &sensor, 0, hour).expect("one hour");
+        assert_eq!(first, vec![(at_ns(0), 2.0)]);
     }
 }

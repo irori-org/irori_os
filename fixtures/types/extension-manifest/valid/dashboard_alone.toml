@@ -1,0 +1,9 @@
+[extension]
+id = "energy"
+name = "Energy"
+version = "0.1.0"
+irori = ">=1.10.0"
+config_schema = "config.schema.json"
+
+[[contributes.dashboard]]
+path = "dashboard"

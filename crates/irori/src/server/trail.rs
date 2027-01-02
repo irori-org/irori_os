@@ -122,6 +122,7 @@ pub const ACTIONS: &[(&str, &str, Log)] = &[
     ("POST", "/api/dashboards", Later("dashboard_started")),
     ("PUT", "/api/dashboards/{id}", Later("dashboard_saved")),
     ("PATCH", "/api/dashboards/{id}", Later("dashboard_renamed")),
+    ("PUT", "/api/dashboards/{id}/people", Later("dashboard_shared")),
     ("DELETE", "/api/dashboards/{id}", Later("dashboard_deleted")),
     ("POST", "/api/dashboards/{id}/versions/{version}/restore", Later("dashboard_restored")),
     ("DELETE", "/api/dashboards/{id}/draft", Later("dashboard_draft_discarded")),

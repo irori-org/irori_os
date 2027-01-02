@@ -97,6 +97,19 @@ export const irori = {
     await this.ready();
     return ask("summary", { entity_id, since: since(from) });
   },
+  /**
+   * How much each of some counters (an energy or a water meter) went up, in every hour, day or
+   * month of a period. `per` is "hour", "day" or "month". `null` means there is no record.
+   */
+  async totals(entity_ids, { since: from, until, per }) {
+    await this.ready();
+    return ask("totals", { entity_ids, since: since(from), until: since(until), per });
+  },
+  /** For a dashboard that comes with an extension: that extension's settings. */
+  async settings() {
+    await this.ready();
+    return ask("settings");
+  },
   /** A camera's current picture, as a data: URL for an <img>. */
   async picture(entity_id) {
     await this.ready();

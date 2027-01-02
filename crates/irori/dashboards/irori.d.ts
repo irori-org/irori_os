@@ -16,8 +16,11 @@ export interface Hello {
   bridge: 1;
   dashboard: { id: string; name: string };
   theme: Theme;
-  /** The patterns from dashboard.toml, and whether this person may ask to change it. */
-  can: { entities: string[]; control: string[]; ask: boolean };
+  /**
+   * The patterns from dashboard.toml, and whether this person may ask to change it. `settings`:
+   * whether they may change the settings of the extension it comes with.
+   */
+  can: { entities: string[]; control: string[]; ask: boolean; settings: boolean };
 }
 
 export interface Entity {
@@ -73,6 +76,19 @@ export interface Irori {
   command(entity_id: EntityId, command: string, data?: Record<string, unknown>): Promise<null>;
   history(entity_id: EntityId): Promise<EntityState[]>;
   summary(entity_id: EntityId, since: Date | string): Promise<unknown>;
+  /**
+   * How much each counter went up in every period. At most 24 entities and 9,000 periods.
+   */
+  totals(
+    entity_ids: EntityId[],
+    period: { since: Date | string; until: Date | string; per: "hour" | "day" | "month" },
+  ): Promise<Totals>;
+  /**
+   * The settings of the extension this dashboard comes with, as far as its settings schema gives
+   * them to the page. Refused for a dashboard that comes with none. When they change, the page is
+   * loaded again.
+   */
+  settings(): Promise<Record<string, unknown>>;
   /** A `data:` URL. */
   picture(entity_id: EntityId): Promise<string>;
   on(event: "state", listener: (change: { entity_id: EntityId; state: EntityState }) => void): () => void;
@@ -81,6 +97,16 @@ export interface Irori {
   /** Opens Irori's assistant beside the dashboard, to change it. Refused when `can.ask` is false. */
   ask(): Promise<null>;
   log(text: string): void;
+}
+
+export interface Totals {
+  per: "hour" | "day" | "month";
+  /** When each period starts, in the home's time zone. */
+  starts: string[];
+  /** For each entity, one value per period. `null` is no record, which is not 0. */
+  values: Record<EntityId, (number | null)[]>;
+  /** For days and months: how many hours of each period have a record. */
+  hours?: Record<EntityId, number[]>;
 }
 
 export declare const irori: Irori;

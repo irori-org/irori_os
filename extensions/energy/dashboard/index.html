@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Energy</title>
+<link rel="stylesheet" href="energy.css">
+<script type="module" src="energy.js"></script>
+</head>
+<body>
+<main>
+  <h1>Energy</h1>
+  <div id="notices"></div>
+
+  <section class="card" id="now" hidden>
+    <div class="top"><h2>Now</h2><span class="note" id="now-age"></span></div>
+    <p id="now-say" hidden></p>
+    <svg id="flow" role="img"></svg>
+  </section>
+
+  <section class="card" id="totals" hidden>
+    <div class="top">
+      <div class="switch" id="period" role="group" aria-label="Period"></div>
+      <div class="nav">
+        <button type="button" id="earlier" aria-label="Earlier">‹</button>
+        <span id="when" aria-live="polite"></span>
+        <button type="button" id="later" aria-label="Later">›</button>
+      </div>
+    </div>
+    <div class="fill">
+      <p class="say" id="say"></p>
+      <div class="figures" id="figures"></div>
+      <p class="note" id="cost"></p>
+      <ul class="note gaps" id="gaps"></ul>
+      <div class="key" id="key-up"></div>
+      <svg id="use" role="img" aria-label="Energy used and where it came from. The table below has the same numbers."></svg>
+      <div class="key" id="key-down"></div>
+      <details><summary>Show as a table</summary><div class="wide" id="use-table"></div></details>
+    </div>
+  </section>
+
+  <section class="card" id="loads" hidden>
+    <div class="top"><h2>What used it</h2><span class="note" id="loads-when"></span></div>
+    <div id="loads-list"></div>
+    <p class="note" id="loads-gaps"></p>
+  </section>
+
+  <section class="card" id="solar" hidden>
+    <div class="top">
+      <h2>Where the solar went</h2>
+      <div class="nav">
+        <button type="button" id="year-earlier" aria-label="Earlier year">‹</button>
+        <span id="year" aria-live="polite"></span>
+        <button type="button" id="year-later" aria-label="Later year">›</button>
+      </div>
+    </div>
+    <div class="top">
+      <div class="switch" id="by" role="group" aria-label="Group by"></div>
+      <div class="switch" id="part" role="group" aria-label="Part of the year"></div>
+    </div>
+    <div class="fill">
+      <p class="say" id="solar-say"></p>
+      <ul class="note gaps" id="solar-gaps"></ul>
+      <p class="note" id="solar-unit"></p>
+      <svg id="solar-chart" role="img" aria-label="Where the solar energy went. The table below has the same numbers."></svg>
+      <div class="key" id="key-solar"></div>
+      <details><summary>Show as a table</summary><div class="wide" id="solar-table"></div></details>
+
+      <div id="swap">
+        <h2>Exported and imported, by hour of day</h2>
+        <p class="say" id="swap-say"></p>
+        <svg id="swap-chart" role="img" aria-label="Energy exported and imported by hour of day. The table below has the same numbers."></svg>
+        <p class="note">Average day, kWh. Above the line: exported. Below the line: imported.</p>
+        <details><summary>Show as a table</summary><div class="wide" id="swap-table"></div></details>
+      </div>
+    </div>
+  </section>
+</main>
+<div id="tip" hidden></div>
+</body>
+</html>

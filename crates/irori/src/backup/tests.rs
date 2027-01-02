@@ -676,6 +676,17 @@ fn set_version(db: &Path, version: u32) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Makes the file one from before versions: without what the versions since have added, which an
+/// old file never had.
+fn from_before_versions(db: &Path) -> anyhow::Result<()> {
+    Connection::open(db)?.execute_batch(
+        "ALTER TABLE statistic_entities DROP COLUMN available;
+         DROP TABLE recorder_runs;
+         DROP TABLE automation_calls;",
+    )?;
+    set_version(db, 0)
+}
+
 /// A backup keeps the database's version, and a restore of it leaves the home at the version
 /// this build writes: otherwise a migration would run a second time on a file that had it.
 #[test]
@@ -727,7 +738,7 @@ fn a_backup_from_before_versions_is_brought_up_to_date() -> anyhow::Result<()> {
     let tree = tempfile::tempdir()?;
     unpack(&backup, None, tree.path(), room_at(&data))?;
     let old = tree.path().join("data/irori.db");
-    set_version(&old, 0)?;
+    from_before_versions(&old)?;
     Connection::open(&old)?.execute_batch("UPDATE t SET n = 7")?;
     compose_database(&data.join("irori.db"), &old, Parts::USUAL)?;
     assert_eq!(
@@ -827,7 +838,7 @@ fn an_older_home_is_brought_up_to_date_in_a_copy() -> anyhow::Result<()> {
     Connection::open(&db)?.execute_batch(
         "INSERT INTO state_history (entity_id, updated_ns, state) VALUES ('b', 2, 'kept')",
     )?;
-    set_version(&db, 0)?;
+    from_before_versions(&db)?;
     // The home's own history stays, so it has to come through the copy.
     let keep_history = Parts {
         history: false,

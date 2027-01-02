@@ -6,6 +6,11 @@
 //! the min, the max, and the last value. A total stores how much the number changed, and the
 //! last value. A `total_increasing` sensor treats a drop as a reset: the new value is added,
 //! not subtracted.
+//!
+//! A counter that could not be read is not a counter that did not move. A period in which the
+//! sensor was unavailable or Irori was not running the whole time, and which has no reading, gets
+//! no row at all; a period in which the sensor was there and did not change gets a change of 0.
+//! An hour with no such rows has no row either.
 
 use irori_types::{Availability, EntityId, EntityState, State, StateClass, Timestamp, Typed};
 
@@ -209,6 +214,35 @@ struct Tracked {
     entity_id: String,
     class: StateClass,
     compiled_until: i64,
+    /// Whether the sensor was available at `compiled_until`.
+    available: bool,
+}
+
+/// The times Irori was recording, oldest first. Time before the first of them is from before
+/// these were kept, and counts as recorded.
+struct Watched(Vec<(i64, i64)>);
+
+impl Watched {
+    fn read(connection: &Connection) -> Result<Self, String> {
+        let mut statement = connection
+            .prepare("SELECT started_ns, seen_ns FROM recorder_runs ORDER BY started_ns")
+            .map_err(|error| error.to_string())?;
+        let rows = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(|error| error.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map(Self)
+            .map_err(|error| error.to_string())
+    }
+
+    /// Whether Irori was recording during some of `[start, end)`.
+    fn any(&self, start: i64, end: i64) -> bool {
+        self.0.first().is_none_or(|(first, _)| start < *first)
+            || self
+                .0
+                .iter()
+                .any(|(started, seen)| *started < end && *seen >= start)
+    }
 }
 
 /// Compiles up to `budget` closed five-minute periods, and the hours those periods finish.
@@ -224,12 +258,13 @@ pub(crate) fn compile(
         return Ok(());
     }
     let tracked = list_tracked(connection, only)?;
+    let watched = Watched::read(connection)?;
     let mut left = budget;
     for entity in tracked {
         if left == 0 {
             break;
         }
-        let used = compile_entity(connection, &entity, left, now_ns)?;
+        let used = compile_entity(connection, &entity, &watched, left, now_ns)?;
         left = left.saturating_sub(used);
     }
     Ok(())
@@ -238,7 +273,7 @@ pub(crate) fn compile(
 fn list_tracked(connection: &Connection, only: Option<&EntityId>) -> Result<Vec<Tracked>, String> {
     let mut statement = connection
         .prepare(
-            "SELECT entity_id, class, compiled_until_ns FROM statistic_entities
+            "SELECT entity_id, class, compiled_until_ns, available FROM statistic_entities
              WHERE ?1 IS NULL OR entity_id = ?1
              ORDER BY entity_id",
         )
@@ -249,12 +284,14 @@ fn list_tracked(connection: &Connection, only: Option<&EntityId>) -> Result<Vec<
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, i64>(2)?,
+                row.get::<_, bool>(3)?,
             ))
         })
         .map_err(|error| error.to_string())?;
     let mut tracked = Vec::new();
     for row in rows {
-        let (entity_id, class, compiled_until) = row.map_err(|error| error.to_string())?;
+        let (entity_id, class, compiled_until, available) =
+            row.map_err(|error| error.to_string())?;
         let Some(class) = class_from(&class) else {
             tracing::warn!(entity = %entity_id, class, "a statistic has a class this recorder does not know");
             continue;
@@ -263,6 +300,7 @@ fn list_tracked(connection: &Connection, only: Option<&EntityId>) -> Result<Vec<
             entity_id,
             class,
             compiled_until,
+            available,
         });
     }
     Ok(tracked)
@@ -271,6 +309,7 @@ fn list_tracked(connection: &Connection, only: Option<&EntityId>) -> Result<Vec<
 fn compile_entity(
     connection: &mut Connection,
     entity: &Tracked,
+    watched: &Watched,
     budget: usize,
     now_ns: i64,
 ) -> Result<usize, String> {
@@ -286,25 +325,32 @@ fn compile_entity(
     }
     let window_end = cursor + count * FIVE_MIN_NS;
     let carry = value_before(connection, &entity.entity_id, cursor)?;
-    let samples = values_between(connection, &entity.entity_id, cursor, window_end)?;
+    let rows = rows_between(connection, &entity.entity_id, cursor, window_end)?;
 
     let transaction = connection
         .transaction()
         .map_err(|error| error.to_string())?;
-    let mut sample_at = 0;
+    let mut row_at = 0;
     let mut carried = carry;
+    let mut available = entity.available;
     let mut done = 0usize;
     while done < usize::try_from(count).unwrap_or(usize::MAX) && cursor < window_end {
         let end = cursor + FIVE_MIN_NS;
         let mut period = Vec::new();
-        while sample_at < samples.len() && samples[sample_at].0 < end {
-            period.push(samples[sample_at]);
-            sample_at += 1;
+        let mut there = available;
+        while let Some(row) = rows.get(row_at).filter(|row| row.at < end) {
+            available = row.available;
+            there |= available;
+            period.extend(row.value.map(|value| (row.at, value)));
+            row_at += 1;
         }
         let stat = match entity.class {
             StateClass::Measurement => measurement(cursor, end, carried, &period),
             StateClass::Total | StateClass::TotalIncreasing => {
-                change(entity.class, carried, &period)
+                let could_be_read = !period.is_empty() || (there && watched.any(cursor, end));
+                could_be_read
+                    .then(|| change(entity.class, carried, &period))
+                    .flatten()
             }
         };
         if let Some(stat) = stat {
@@ -336,8 +382,9 @@ fn compile_entity(
     }
     transaction
         .execute(
-            "UPDATE statistic_entities SET compiled_until_ns = ?1 WHERE entity_id = ?2",
-            rusqlite::params![cursor, entity.entity_id],
+            "UPDATE statistic_entities SET compiled_until_ns = ?1, available = ?2
+             WHERE entity_id = ?3",
+            rusqlite::params![cursor, available, entity.entity_id],
         )
         .map_err(|error| error.to_string())?;
     transaction.commit().map_err(|error| error.to_string())?;
@@ -493,6 +540,46 @@ pub(crate) fn summaries(
     Ok(points)
 }
 
+/// How much a counter changed in each hour that starts in `[since, until)`, oldest first. An hour
+/// with no record is left out. The hour under way has what was counted in it so far.
+pub(crate) fn counted(
+    connection: &Connection,
+    entity_id: &EntityId,
+    since_ns: i64,
+    until_ns: i64,
+) -> Result<Vec<(Timestamp, f64)>, String> {
+    // An hour is rolled up once it is whole, so the two halves never hold the same hour.
+    let mut statement = connection
+        .prepare(
+            "SELECT start_ns, sum FROM statistics
+             WHERE entity_id = ?1 AND start_ns >= ?2 AND start_ns < ?3 AND sum IS NOT NULL
+             UNION ALL
+             SELECT open.start_ns - open.start_ns % ?4 AS hour_ns, SUM(open.sum)
+             FROM statistics_short_term AS open
+             JOIN statistic_entities AS tracked ON tracked.entity_id = open.entity_id
+             WHERE open.entity_id = ?1 AND open.sum IS NOT NULL
+               AND open.start_ns >= tracked.compiled_until_ns - tracked.compiled_until_ns % ?4
+               AND open.start_ns >= ?2 AND open.start_ns < ?3
+             GROUP BY hour_ns
+             ORDER BY 1",
+        )
+        .map_err(|error| error.to_string())?;
+    let rows = statement
+        .query_map(
+            rusqlite::params![entity_id.as_str(), since_ns, until_ns, HOUR_NS],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, f64>(1)?)),
+        )
+        .map_err(|error| error.to_string())?;
+    let mut hours = Vec::new();
+    for row in rows {
+        let (start_ns, sum) = row.map_err(|error| error.to_string())?;
+        if let Some(start) = timestamp_from_ns(start_ns) {
+            hours.push((start, sum));
+        }
+    }
+    Ok(hours)
+}
+
 /// The value a period carries in. An unavailable row still stores the last number, but it is
 /// not a reading, and it is often the newest row when a compile starts on a new call. Once
 /// retention has deleted the raw rows, the `last` already stored on a summary is that value.
@@ -562,12 +649,20 @@ fn compiled_last(
         .map_err(|error| error.to_string())
 }
 
-fn values_between(
+/// A stored row, as far as a summary needs it. An unavailable one has no value: the number it
+/// still stores is not a reading.
+struct Kept {
+    at: i64,
+    available: bool,
+    value: Option<f64>,
+}
+
+fn rows_between(
     connection: &Connection,
     entity_id: &str,
     start: i64,
     end: i64,
-) -> Result<Vec<(i64, f64)>, String> {
+) -> Result<Vec<Kept>, String> {
     let mut statement = connection
         .prepare(
             "SELECT updated_ns, state FROM state_history
@@ -580,14 +675,18 @@ fn values_between(
             Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
         })
         .map_err(|error| error.to_string())?;
-    let mut samples = Vec::new();
+    let mut kept = Vec::new();
     for row in rows {
         let (at, text) = row.map_err(|error| error.to_string())?;
-        if let Some(value) = number_in(&text) {
-            samples.push((at, value));
+        if let Ok(state) = serde_json::from_str::<EntityState>(&text) {
+            kept.push(Kept {
+                at,
+                available: state.availability == Availability::Available,
+                value: number_of(&state),
+            });
         }
     }
-    Ok(samples)
+    Ok(kept)
 }
 
 fn number_in(text: &str) -> Option<f64> {

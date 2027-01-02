@@ -42,6 +42,11 @@ pub const MIGRATIONS: &[Migration] = &[
         what: "which flow sent a command, for the change it caused to say",
         apply: |tx| tx.execute_batch(V2),
     },
+    Migration {
+        version: 3,
+        what: "when a counter could not be read, and when Irori was not running",
+        apply: |tx| tx.execute_batch(V3),
+    },
 ];
 
 /// The version this build writes, and the newest it opens.
@@ -164,6 +169,16 @@ CREATE TABLE IF NOT EXISTS automation_calls (
     parent_id TEXT
 );
 CREATE INDEX IF NOT EXISTS automation_calls_at ON automation_calls (at_ns);
+";
+
+/// What tells an hour with no reading from an hour with no change: whether a summarized sensor was
+/// available where its summaries end, and the times the recorder ran.
+const V3: &str = "
+ALTER TABLE statistic_entities ADD COLUMN available INTEGER NOT NULL DEFAULT 1;
+CREATE TABLE recorder_runs (
+    started_ns INTEGER PRIMARY KEY,
+    seen_ns INTEGER NOT NULL
+);
 ";
 
 /// Why a file wasn't brought up to date.

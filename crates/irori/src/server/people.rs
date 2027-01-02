@@ -500,6 +500,7 @@ pub async fn remove_user(
             state.0.phone_codes.forget(&id);
             state.0.sockets.close_user_sessions(&id, None);
             forget_chats(&state, &id);
+            super::dashboards::packaged::person_left(&state, &id).await;
             tracing::info!(user = %id, "somebody was removed from the home");
             Json(list(&state).await).into_response()
         }

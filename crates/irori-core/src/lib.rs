@@ -262,6 +262,14 @@ pub struct ExtensionInfo {
     /// Its page in the sidebar, if it has one (`docs/specs/automations.md` §B3).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app: Option<AppInfo>,
+    /// The folder of the dashboard it brings, relative to the package
+    /// (`docs/specs/dashboards.md` §10). Not sent: the list of dashboards has it.
+    #[serde(skip)]
+    pub dashboard: Option<PackagePath>,
+    /// Whether it has a program, which checks its own settings when it starts. One that only
+    /// brings a page or a dashboard has none.
+    #[serde(skip)]
+    pub has_program: bool,
     /// Whether it's an automation engine.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub engine: bool,
